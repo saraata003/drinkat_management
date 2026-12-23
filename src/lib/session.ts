@@ -3,6 +3,7 @@ import { authOptions } from './auth';
 import { prisma } from './prisma';
 import { userHasQcReviewerScope } from './qc-reviewer';
 import { userCanViewPhotoArchive } from './photo-archive';
+import { userCanViewOwnPhotoSubmissions } from './photo-my-submissions';
 import { normalizeUserRole } from './formVisibility';
 import { hasCapability, type Capability } from './permissions';
 
@@ -129,6 +130,13 @@ export async function requirePhotoOpsAdmin() {
 export async function requirePhotoArchiveViewer() {
   const session = await requireSession();
   if (!(await userCanViewPhotoArchive(prisma, session))) deny(403, 'Forbidden');
+  return session;
+}
+
+/** Signed-in employee whose photo submissions are on. Own history only. */
+export async function requireOwnPhotoSubmissionsViewer() {
+  const session = await requireSession();
+  if (!(await userCanViewOwnPhotoSubmissions(prisma, session))) deny(403, 'Forbidden');
   return session;
 }
 

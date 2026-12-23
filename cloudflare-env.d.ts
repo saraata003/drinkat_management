@@ -12,6 +12,7 @@ declare global {
     /** Employee / QC uploads (R2). Prefer `UPLOADS`; Wrangler CLI may use `drinkat_management_uploads`. */
     UPLOADS?: R2Bucket;
     drinkat_management_uploads?: R2Bucket;
+    IMAGES?: ImagesBinding;
   }
 }
 

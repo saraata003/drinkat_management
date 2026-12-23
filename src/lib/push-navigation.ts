@@ -53,7 +53,7 @@ const PUSH_TYPE_ROUTES: Record<string, RouteBuilder> = {
     d.submissionId
       ? `/dashboard/photo-review?submission=${encodeURIComponent(d.submissionId)}`
       : '/dashboard/photo-review',
-  photo_check_rejected: () => '/dashboard/photo',
+  photo_check_rejected: () => '/dashboard/my-submissions',
   staff_note: () => '/dashboard',
   qc_field_report: (d) =>
     d.reportId ? `/dashboard/qc-reports?report=${encodeURIComponent(d.reportId)}` : '/dashboard/qc-reports',

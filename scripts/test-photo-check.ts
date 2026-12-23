@@ -1250,7 +1250,16 @@ assert.match(fs.readFileSync(path.join(root, 'public/push-navigation-sw.js'), 'u
 assert.match(fs.readFileSync(path.join(root, 'public/push-navigation-sw.js'), 'utf8'), /qc_complaint/);
 assert.match(fs.readFileSync(path.join(root, 'public/push-navigation-sw.js'), 'utf8'), /photo_check_review/);
 assert.match(fs.readFileSync(path.join(root, 'public/push-navigation-sw.js'), 'utf8'), /photo_check_rejected/);
-assert.equal(resolvePushNavigationUrl({ type: 'photo_check_rejected', submissionId: 'sub_9' }), '/dashboard/photo');
+assert.equal(resolvePushNavigationUrl({ type: 'photo_check_rejected', submissionId: 'sub_9' }), '/dashboard/my-submissions');
+assert.match(fs.readFileSync(path.join(root, 'src/app/api/photo-checks/mine/route.ts'), 'utf8'), /requireOwnPhotoSubmissionsViewer/);
+assert.match(fs.readFileSync(path.join(root, 'src/app/api/photo-checks/mine/route.ts'), 'utf8'), /employeeId: user.employee.id/);
+assert.match(fs.readFileSync(path.join(root, 'src/app/api/photo-checks/mine/route.ts'), 'utf8'), /PAGE_SIZE/);
+assert.match(fs.readFileSync(path.join(root, 'src/components/photo-check/PhotoMySubmissionsPanel.tsx'), 'utf8'), /thumb/);
+assert.match(fs.readFileSync(path.join(root, 'src/components/UploadPhotoViewer.tsx'), 'utf8'), /IntersectionObserver/);
+assert.match(fs.readFileSync(path.join(root, 'src/app/dashboard/my-submissions/page.tsx'), 'utf8'), /userCanViewOwnPhotoSubmissions/);
+assert.match(fs.readFileSync(path.join(root, 'src/components/photo-check/PhotoMySubmissionsPanel.tsx'), 'utf8'), /photoRejectReasonForDisplay/);
+assert.match(fs.readFileSync(path.join(root, 'src/components/photo-check/PhotoTaskBoard.tsx'), 'utf8'), /\/dashboard\/my-submissions/);
+assert.match(fs.readFileSync(path.join(root, 'src/app/api/photo-checks/[id]/review/route.ts'), 'utf8'), /\/dashboard\/my-submissions/);
 assert.equal(storedPhotoRejectNote('  blurry  '), 'blurry');
 assert.equal(storedPhotoRejectNote('   '), null);
 assert.equal(photoRejectReasonForNotify(null), PHOTO_REJECT_NO_REASON);

@@ -20,6 +20,7 @@ export type DashboardNavLabelKey =
   | 'photoOps'
   | 'qcReports'
   | 'photoArchive'
+  | 'mySubmissions'
   | 'broadcast'
   | 'hrNotes'
   | 'branchScore';
@@ -28,6 +29,7 @@ export type DashboardNavItem = { href: string; labelKey: DashboardNavLabelKey };
 
 export type DashboardNavFlags = {
   photoRequired?: boolean;
+  photoSubmissionsOn?: boolean;
   photoOpsAdmin?: boolean;
   qcReportsInbox?: boolean;
   hrKpiReviewer?: boolean;
@@ -37,6 +39,20 @@ const base = '/dashboard';
 
 const supportItem: DashboardNavItem = { href: `${base}/support`, labelKey: 'technicalSupport' };
 const branchScoreItem: DashboardNavItem = { href: `${base}/branch-score`, labelKey: 'branchScore' };
+const mySubmissionsItem: DashboardNavItem = { href: `${base}/my-submissions`, labelKey: 'mySubmissions' };
+
+function withMySubmissions(items: DashboardNavItem[], flags: DashboardNavFlags): DashboardNavItem[] {
+  if (!flags.photoSubmissionsOn) return items;
+  if (items.some((i) => i.href === mySubmissionsItem.href)) return items;
+  const next = [...items];
+  const photoIdx = next.findIndex((i) => i.href === `${base}/photo`);
+  if (photoIdx >= 0) {
+    next.splice(photoIdx + 1, 0, mySubmissionsItem);
+    return next;
+  }
+  next.splice(1, 0, mySubmissionsItem);
+  return next;
+}
 
 function withBranchScore(items: DashboardNavItem[]): DashboardNavItem[] {
   if (items.some((i) => i.href === branchScoreItem.href)) return items;
@@ -72,7 +88,7 @@ export function getDashboardNavItems(
       { href: `${base}/kpi`, labelKey: 'kpi' },
       supportItem
     );
-    return withBranchScore(items);
+    return withMySubmissions(withBranchScore(items), flags);
   }
 
   if (r === 'qc') {
@@ -84,7 +100,7 @@ export function getDashboardNavItems(
       { href: `${base}/broadcast`, labelKey: 'broadcast' },
       supportItem
     );
-    return withBranchScore(items);
+    return withMySubmissions(withBranchScore(items), flags);
   }
 
   if (r === 'manager') {
@@ -94,12 +110,12 @@ export function getDashboardNavItems(
       { href: `${base}/kpi`, labelKey: 'kpi' },
       supportItem
     );
-    return withBranchScore(items);
+    return withMySubmissions(withBranchScore(items), flags);
   }
 
   if (r === 'marketing') {
     items.push(supportItem);
-    return withBranchScore(items);
+    return withMySubmissions(withBranchScore(items), flags);
   }
 
   if (r === 'staff' || r === 'assistant_manager') {
@@ -122,7 +138,7 @@ export function getDashboardNavItems(
       { href: `${base}/broadcast`, labelKey: 'broadcast' },
       supportItem
     );
-    return withBranchScore(staffItems);
+    return withMySubmissions(withBranchScore(staffItems), flags);
   }
 
   if (flags.photoRequired) {
@@ -144,7 +160,7 @@ export function getDashboardNavItems(
     { href: `${base}/broadcast`, labelKey: 'broadcast' },
     supportItem
   );
-  return withBranchScore(items);
+  return withMySubmissions(withBranchScore(items), flags);
 }
 
 /** Branch staff land on photo checks after login. HR / QC keep the apps home. */

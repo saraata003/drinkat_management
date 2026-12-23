@@ -5,6 +5,7 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { CredentialedUploadImg, useUploadPhotoViewer } from '@/components/UploadPhotoViewer';
 import { AppModal } from '@/components/AppModal';
 import { parseCriteriaJson } from '@/lib/photo-score';
+import { UPLOAD_REVIEW_WIDTH, uploadThumbUrl } from '@/lib/upload-path';
 import { PHOTO_REJECT_NOTE_MAX } from '@/lib/photo-reject-reason';
 
 function CriteriaList({ raw, defsJson, locale }: { raw: string; defsJson?: string | null; locale: string }) {
@@ -223,10 +224,11 @@ export function PhotoSwipeReview() {
             </span>
           ) : null}
           <CredentialedUploadImg
-            src={shown}
+            src={uploadThumbUrl(shown ?? '', UPLOAD_REVIEW_WIDTH)}
             className="h-80 w-full object-cover"
+            eager
             onClick={() => {
-              if (Math.abs(dx) < 10) openPhoto(shown, paths);
+              if (shown && Math.abs(dx) < 10) openPhoto(shown, paths);
             }}
           />
           {paths.length > 1 ? (

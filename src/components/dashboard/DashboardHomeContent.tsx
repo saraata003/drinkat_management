@@ -119,6 +119,8 @@ function HomeTileIcon({ labelKey }: { labelKey: HomeTileLabelKey }) {
       return <IconCamera className={className} />;
     case 'homePhotoArchive':
       return <IconArchive className={className} />;
+    case 'homeMySubmissions':
+      return <IconArchive className={className} />;
     case 'homeQcReports':
       return <IconDocument className={className} />;
   }
@@ -130,6 +132,7 @@ export function DashboardHomeContent({
   displayName,
   hrKpiReviewer = false,
   qcHome = false,
+  photoSubmissionsOn = false,
   kpiScore = null,
 }: {
   email: string;
@@ -137,10 +140,11 @@ export function DashboardHomeContent({
   displayName: string;
   hrKpiReviewer?: boolean;
   qcHome?: boolean;
+  photoSubmissionsOn?: boolean;
   kpiScore?: number | null;
 }) {
   const { t } = useLanguage();
-  const tiles = getDashboardHomeTiles({ role, hrKpiReviewer, qcHome });
+  const tiles = getDashboardHomeTiles({ role, hrKpiReviewer, qcHome, photoSubmissionsOn });
 
   return (
     <div className="app-page space-y-6">

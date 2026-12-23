@@ -428,6 +428,7 @@ export function QCReviewView({
                       src={p.filePath}
                       gallery={s.photos.map((x) => x.filePath)}
                       alt="QC"
+                      thumb
                       className="h-24 w-24 object-cover rounded border"
                     />
                   ))}
@@ -592,6 +593,7 @@ export function QCReviewView({
                                 src={p.filePath}
                                 gallery={s.photos.map((x) => x.filePath)}
                                 alt="QC archive"
+                                thumb
                                 className="h-20 w-20 object-cover rounded border border-gray-200 dark:border-ios-dark-separator"
                               />
                             ))}

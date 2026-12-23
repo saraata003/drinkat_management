@@ -10,12 +10,27 @@ export type HomeTileLabelKey =
   | 'homeSupport'
   | 'homePhotoReview'
   | 'homePhotoArchive'
+  | 'homeMySubmissions'
   | 'homeQcReports'
   | 'homeBranchScore';
 
 export type HomeTile = { href: string; labelKey: HomeTileLabelKey };
 
 const branchScoreTile: HomeTile = { href: '/dashboard/branch-score', labelKey: 'homeBranchScore' };
+const mySubmissionsTile: HomeTile = { href: '/dashboard/my-submissions', labelKey: 'homeMySubmissions' };
+
+function withMySubmissionsTile(tiles: HomeTile[], photoSubmissionsOn?: boolean): HomeTile[] {
+  if (!photoSubmissionsOn) return tiles;
+  if (tiles.some((t) => t.href === mySubmissionsTile.href)) return tiles;
+  const next = [...tiles];
+  const photoIdx = next.findIndex((t) => t.href === '/dashboard/photo');
+  if (photoIdx >= 0) {
+    next.splice(photoIdx + 1, 0, mySubmissionsTile);
+    return next;
+  }
+  next.unshift(mySubmissionsTile);
+  return next;
+}
 
 function withBranchScoreTile(tiles: HomeTile[]): HomeTile[] {
   if (tiles.some((t) => t.href === branchScoreTile.href)) return tiles;
@@ -80,14 +95,16 @@ export function getDashboardHomeTiles(input: {
   role: string | undefined | null;
   hrKpiReviewer?: boolean;
   qcHome?: boolean;
+  photoSubmissionsOn?: boolean;
 }): HomeTile[] {
   const role = normalizeUserRole(input.role);
   const qcHome = Boolean(input.qcHome) || role === 'qc';
   const hr = Boolean(input.hrKpiReviewer);
+  const photoOn = Boolean(input.photoSubmissionsOn);
 
-  if (qcHome && !hr) return withBranchScoreTile(QC_TILES);
+  if (qcHome && !hr) return withMySubmissionsTile(withBranchScoreTile(QC_TILES), photoOn);
   if (hr && qcHome) {
-    return withBranchScoreTile([
+    return withMySubmissionsTile(withBranchScoreTile([
       { href: '/dashboard/photo', labelKey: 'homeMyTasks' },
       { href: '/dashboard/hr-notes', labelKey: 'homeHrNotes' },
       { href: '/dashboard/hr', labelKey: 'homeTeam' },
@@ -97,11 +114,11 @@ export function getDashboardHomeTiles(input: {
       { href: '/dashboard/qc-reports', labelKey: 'homeQcReports' },
       { href: '/dashboard/broadcast', labelKey: 'homeBroadcast' },
       { href: '/dashboard/support', labelKey: 'homeSupport' },
-    ]);
+    ]), photoOn);
   }
-  if (hr) return withBranchScoreTile(HR_TILES);
-  if (role === 'manager') return withBranchScoreTile(MANAGER_TILES);
-  if (role === 'owner') return withBranchScoreTile(OWNER_TILES);
-  if (isStaffLevelRole(role)) return withBranchScoreTile(STAFF_TILES);
-  return [];
+  if (hr) return withMySubmissionsTile(withBranchScoreTile(HR_TILES), photoOn);
+  if (role === 'manager') return withMySubmissionsTile(withBranchScoreTile(MANAGER_TILES), photoOn);
+  if (role === 'owner') return withMySubmissionsTile(withBranchScoreTile(OWNER_TILES), photoOn);
+  if (isStaffLevelRole(role)) return withMySubmissionsTile(withBranchScoreTile(STAFF_TILES), photoOn);
+  return withMySubmissionsTile([], photoOn);
 }

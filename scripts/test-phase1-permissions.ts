@@ -65,6 +65,7 @@ const AUTH_PRIMITIVES = [
   'requirePhotoOpsAdmin',
   'requirePhotoQcReviewer',
   'requirePhotoArchiveViewer',
+  'requireOwnPhotoSubmissionsViewer',
   'requireQcReportsInbox',
   'requireQcFormTemplateEditor',
   'getServerSession',

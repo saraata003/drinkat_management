@@ -85,7 +85,7 @@ export function PhotoArchivePanel() {
               <ul className="mt-3 grid grid-cols-3 gap-2">
                 {item.uploadPaths.map((src) => (
                   <li key={src}>
-                    <OpenUploadPhoto src={src} gallery={item.uploadPaths} className="h-28 w-full rounded-xl object-cover" />
+                    <OpenUploadPhoto src={src} gallery={item.uploadPaths} thumb className="h-28 w-full rounded-xl object-cover" />
                     {rejectReason ? (
                       <p className="mt-1 text-[11px] leading-snug text-red-700 dark:text-red-300">{rejectReason}</p>
                     ) : null}

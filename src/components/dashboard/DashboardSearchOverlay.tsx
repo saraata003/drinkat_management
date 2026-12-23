@@ -41,6 +41,7 @@ const PAGE_PATHS = [
   '/dashboard/photo',
   '/dashboard/photo-review',
   '/dashboard/photo-archive',
+  '/dashboard/my-submissions',
   '/dashboard/broadcast',
   '/dashboard/hr-notes',
 ] as const;
@@ -62,6 +63,7 @@ const STATIC_KEYWORDS: Record<string, string[]> = {
   '/dashboard/photo': ['photo', 'camera', 'qc', 'صورة'],
   '/dashboard/photo-review': ['photo', 'swipe', 'review', 'qc', 'مراجعة'],
   '/dashboard/photo-archive': ['photo', 'archive', 'history', 'qc', 'أرشيف', 'صور'],
+  '/dashboard/my-submissions': ['photo', 'submissions', 'approved', 'rejected', 'reason', 'تقديماتي', 'مرفوض', 'مقبول'],
   '/dashboard/broadcast': ['broadcast', 'notes', 'notify', 'hr', 'تعميم'],
   '/dashboard/hr-notes': ['hr', 'notes', 'score', 'kpi', 'موارد'],
   'hr-owner-advances': ['advance', 'loan', 'salary advance', 'team advance'],

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { interpolate, useLanguage } from '@/contexts/LanguageContext';
 import { formatAppDateTime } from '@/lib/format-datetime';
@@ -624,7 +625,12 @@ export function PhotoTaskBoard() {
       ) : null}
 
       <div>
-        <h2 className="text-2xl font-bold tracking-tight text-app-primary">{t.photoCheck.todayTitle}</h2>
+        <div className="flex items-start justify-between gap-3">
+          <h2 className="text-2xl font-bold tracking-tight text-app-primary">{t.photoCheck.todayTitle}</h2>
+          <Link href="/dashboard/my-submissions" className="shrink-0 pt-1 text-sm font-semibold text-ios-blue">
+            {t.nav.mySubmissions}
+          </Link>
+        </div>
         {boardTasks.length ? (
           <p className="mt-1 text-sm text-app-muted">{t.photoCheck.staffHowTo}</p>
         ) : null}

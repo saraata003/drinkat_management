@@ -95,6 +95,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
               })
             : false)
         }
+        photoSubmissionsOn={userForNav?.employee?.photoCheckSetting?.required === true}
         photoOpsAdmin={navRole === 'owner' || userForNav?.photoOpsAdmin === true}
         hrKpiReviewer={navRole === 'owner' || userForNav?.hrKpiReviewer === true}
         qcReportsInbox={

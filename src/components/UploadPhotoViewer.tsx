@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent,
   type ReactNode,
@@ -13,6 +14,7 @@ import {
 import { AppModal } from '@/components/AppModal';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { loadCredentialedImage } from '@/lib/credentialed-image';
+import { uploadThumbUrl } from '@/lib/upload-path';
 
 type ViewerState = { src: string; gallery: string[] };
 
@@ -46,18 +48,19 @@ export function useUploadPhotoViewer() {
   return ctx;
 }
 
-function useCredentialedSrc(src: string | null | undefined): string | null {
+function useCredentialedSrc(src: string | null | undefined, enabled: boolean): string | null {
   const [out, setOut] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     setOut(null);
+    if (!enabled) return;
     void loadCredentialedImage(src).then((url) => {
       if (!cancelled) setOut(url);
     });
     return () => {
       cancelled = true;
     };
-  }, [src]);
+  }, [src, enabled]);
   return out;
 }
 
@@ -66,15 +69,47 @@ export function CredentialedUploadImg({
   alt = '',
   className,
   onClick,
+  eager = false,
 }: {
   src: string;
   alt?: string;
   className?: string;
   onClick?: (e: MouseEvent<HTMLImageElement>) => void;
+  eager?: boolean;
 }) {
-  const shown = useCredentialedSrc(src);
+  const holdRef = useRef<HTMLSpanElement | null>(null);
+  const [near, setNear] = useState(eager);
+  useEffect(() => {
+    if (eager) {
+      setNear(true);
+      return;
+    }
+    const el = holdRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setNear(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNear(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: '240px' }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [eager, src]);
+  const shown = useCredentialedSrc(src, near);
   if (!shown) {
-    return <span className={`inline-block bg-gray-200 dark:bg-ios-dark-fill ${className ?? ''}`} aria-hidden />;
+    return (
+      <span
+        ref={holdRef}
+        className={`inline-block bg-gray-200 dark:bg-ios-dark-fill ${className ?? ''}`}
+        aria-hidden
+      />
+    );
   }
   return (
     // eslint-disable-next-line @next/next/no-img-element
@@ -148,6 +183,7 @@ export function UploadPhotoViewerProvider({ children }: { children: ReactNode })
               <CredentialedUploadImg
                 src={view.src}
                 className="max-h-[min(85vh,100%)] max-w-full object-contain"
+                eager
                 onClick={(e) => e.stopPropagation()}
               />
             </div>
@@ -163,20 +199,23 @@ export function OpenUploadPhoto({
   gallery,
   className,
   alt = '',
+  thumb = false,
 }: {
   src: string;
   gallery?: string[];
   className?: string;
   alt?: string;
+  thumb?: boolean;
 }) {
   const { openPhoto } = useUploadPhotoViewer();
+  const preview = thumb ? uploadThumbUrl(src) : src;
   return (
     <button
       type="button"
       onClick={() => openPhoto(src, gallery)}
       className="block overflow-hidden rounded-lg focus:outline-none focus:ring-2 focus:ring-ios-blue"
     >
-      <CredentialedUploadImg src={src} alt={alt} className={className} />
+      <CredentialedUploadImg src={preview} alt={alt} className={className} />
     </button>
   );
 }

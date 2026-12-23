@@ -17,6 +17,7 @@ export default async function DashboardHome() {
   let displayName = email.includes('@') ? (email.split('@')[0] ?? email) : email;
   let hrKpiReviewer = false;
   let qcHome = role === 'qc';
+  let photoSubmissionsOn = false;
   let kpiScore: number | null = null;
   if (userId) {
     try {
@@ -24,9 +25,18 @@ export default async function DashboardHome() {
         where: { id: userId },
         select: {
           hrKpiReviewer: true,
-          employee: { select: { id: true, name: true, role: true, department: { select: { name: true } } } },
+          employee: {
+            select: {
+              id: true,
+              name: true,
+              role: true,
+              department: { select: { name: true } },
+              photoCheckSetting: { select: { required: true } },
+            },
+          },
         },
       });
+      photoSubmissionsOn = row?.employee?.photoCheckSetting?.required === true;
       const n = row?.employee?.name?.trim();
       if (n) displayName = n;
       hrKpiReviewer = Boolean(row?.hrKpiReviewer);
@@ -64,6 +74,7 @@ export default async function DashboardHome() {
       displayName={displayName}
       hrKpiReviewer={hrKpiReviewer}
       qcHome={qcHome}
+      photoSubmissionsOn={photoSubmissionsOn}
       kpiScore={kpiScore}
     />
   );

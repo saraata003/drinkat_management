@@ -563,6 +563,7 @@ export function QcFieldReportsPanel({ canCreate }: { canCreate: boolean }) {
                                 <OpenUploadPhoto
                                   src={slot.photoUrl}
                                   gallery={photosList}
+                                  thumb
                                   className="h-16 w-16 rounded-lg object-cover"
                                 />
                               ) : null}
@@ -610,6 +611,7 @@ export function QcFieldReportsPanel({ canCreate }: { canCreate: boolean }) {
                                         <OpenUploadPhoto
                                           src={url}
                                           gallery={itemPhotos}
+                                          thumb
                                           className="h-12 w-12 rounded-lg object-cover"
                                         />
                                         {reason ? (
@@ -634,6 +636,7 @@ export function QcFieldReportsPanel({ canCreate }: { canCreate: boolean }) {
                       key={url}
                       src={url}
                       gallery={photosList}
+                      thumb
                       className="h-24 w-24 rounded-xl object-cover"
                     />
                   ))}

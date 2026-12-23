@@ -120,6 +120,7 @@ function iconForItem(item: DashboardNavItem) {
   if (href.includes('/broadcast')) return IconMegaphone;
   if (href.includes('/branch-score')) return IconChart;
   if (href.includes('/photo-archive')) return IconArchive;
+  if (href.includes('/my-submissions')) return IconArchive;
   if (href.includes('/hr')) return IconUsers;
   if (href.includes('/qc')) return IconClipboardCheck;
   if (href.includes('/forms')) return IconDocument;

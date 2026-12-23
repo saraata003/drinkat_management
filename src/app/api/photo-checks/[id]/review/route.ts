@@ -59,7 +59,7 @@ export const POST = withApiErrors(async function POST(
     const title = 'Photo rejected';
     const typeTitle = existing.type?.titleEn ? ` · ${existing.type.titleEn}` : '';
     const body = `${reason}${typeTitle}`;
-    const url = '/dashboard/photo';
+    const url = '/dashboard/my-submissions';
     await runSubmitSideEffects('photo-reject-notify', async () => {
       await notifyUsers(prisma, [existing.employee.userId!], {
         category: 'photo_check_rejected',

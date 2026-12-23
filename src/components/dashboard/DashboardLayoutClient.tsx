@@ -43,6 +43,7 @@ export function DashboardLayoutClient({
   email,
   headcountSummary,
   photoRequired = false,
+  photoSubmissionsOn = false,
   photoOpsAdmin = false,
   qcReportsInbox = false,
   hrKpiReviewer = false,
@@ -52,6 +53,7 @@ export function DashboardLayoutClient({
   email: string;
   headcountSummary: string | null;
   photoRequired?: boolean;
+  photoSubmissionsOn?: boolean;
   photoOpsAdmin?: boolean;
   qcReportsInbox?: boolean;
   hrKpiReviewer?: boolean;
@@ -85,7 +87,7 @@ export function DashboardLayoutClient({
     };
   }, [drawerOpen]);
 
-  const navFlags = { photoRequired, photoOpsAdmin, qcReportsInbox, hrKpiReviewer };
+  const navFlags = { photoRequired, photoSubmissionsOn, photoOpsAdmin, qcReportsInbox, hrKpiReviewer };
   const menuOpenDirection = dir === 'rtl' ? -1 : 1;
   const menuEdge = dir === 'rtl' ? 'right' : 'left';
   const path = pathname ?? '';

@@ -22,13 +22,57 @@ function denyUpload(status: number, message: string): Response {
   );
 }
 
-async function serveObject(key: string): Promise<Response> {
+function requestedWidth(search: URLSearchParams): number | null {
+  const raw = search.get('w');
+  if (!raw) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const width = Math.round(n);
+  if (width < 80 || width > 1600) return null;
+  return width;
+}
+
+async function resizedResponse(body: ReadableStream, width: number): Promise<Response | null> {
+  try {
+    const { env } = getCloudflareContext({ async: false });
+    const images = (env as CloudflareEnv).IMAGES;
+    if (!images) return null;
+    const out = await images
+      .input(body)
+      .transform({ width, fit: 'scale-down' })
+      .output({ format: 'image/jpeg', quality: 72 });
+    return new Response(out.response().body, {
+      headers: {
+        'Content-Type': out.contentType() || 'image/jpeg',
+        'Cache-Control': PRIVATE_CACHE,
+      },
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function serveObject(key: string, width?: number | null): Promise<Response> {
   try {
     const { env } = getCloudflareContext({ async: false });
     const bucket = getR2UploadsBucket(env as CloudflareEnv);
     if (bucket) {
       const obj = await bucket.get(key);
       if (!obj) return new Response('Not found', { status: 404 });
+      if (width && obj.body) {
+        const resized = await resizedResponse(obj.body, width);
+        if (resized) return resized;
+        const again = await bucket.get(key);
+        if (!again) return new Response('Not found', { status: 404 });
+        const ct =
+          again.httpMetadata?.contentType ?? contentTypeForKey(key, 'application/octet-stream');
+        return new Response(again.body, {
+          headers: {
+            'Content-Type': ct,
+            'Cache-Control': PRIVATE_CACHE,
+          },
+        });
+      }
       const ct =
         obj.httpMetadata?.contentType ?? contentTypeForKey(key, 'application/octet-stream');
       return new Response(obj.body, {
@@ -67,8 +111,9 @@ export const GET = withApiErrors(async function GET(
   }
 
   const url = new URL(req.url);
+  const width = requestedWidth(url.searchParams);
   if (verifyUploadSignatureFromSearch(key, url.searchParams)) {
-    return serveObject(key);
+    return serveObject(key, width);
   }
 
   const session = await getServerSession(authOptions);
@@ -76,7 +121,7 @@ export const GET = withApiErrors(async function GET(
 
   const role = normalizeUserRole(session.user.role);
   if (role === 'owner' || role === 'qc' || (await userHasQcReviewerScope(prisma, session))) {
-    return serveObject(key);
+    return serveObject(key, width);
   }
 
   const user = await prisma.user.findUnique({
@@ -91,5 +136,5 @@ export const GET = withApiErrors(async function GET(
   });
   if (!allowed) return denyUpload(403, 'Forbidden');
 
-  return serveObject(key);
+  return serveObject(key, width);
 });
