@@ -11,6 +11,8 @@ function isPublicApiPath(pathname: string): boolean {
     pathname.startsWith('/api/auth/') ||
     pathname.startsWith('/api/uploads/') ||
     pathname === '/api/client-error' ||
+    // External HR system: no user session, the route checks HR_KPI_API_KEY itself.
+    pathname === '/api/integrations/hr/kpi' ||
     pathname === '/api/trusted-device/resume'
   );
 }

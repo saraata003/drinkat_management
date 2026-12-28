@@ -9,3 +9,6 @@ CRON_SECRET=
 # AI_VISION_MODEL=gpt-4o
 # AI_TEXT_MODEL=gpt-4o-mini
 # AI_TRANSCRIBE_MODEL=whisper-1
+
+# External HR system: GET /api/integrations/hr/kpi (32+ random characters, see docs/HR_KPI_API.md)
+# HR_KPI_API_KEY=

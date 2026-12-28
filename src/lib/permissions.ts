@@ -235,7 +235,8 @@ export type RouteAccess =
   | 'ownerOrManager'
   | 'manager'
   | 'qcReview' // owner | qc | manager | computed QC reviewer scope
-  | 'cronSecret'; // requires the cron shared secret header
+  | 'cronSecret' // requires the cron shared secret header
+  | 'integrationKey'; // external system; requires its own API key header
 
 /**
  * One entry per API route.ts file (path relative to src/app/api, without the
@@ -287,6 +288,7 @@ export const API_ROUTE_POLICIES: Record<string, RouteAccess> = {
   'health-db': 'owner',
   'hr/export': 'owner',
   'health/ready': 'public',
+  'integrations/hr/kpi': 'integrationKey', // GET only; HR_KPI_API_KEY bearer
   'leave': 'session', // GET scoped per role; POST staff-level
   'leave/[id]': 'ownerOrManager',
   'manager-reports/[id]/detail': 'session', // owner or authoring manager inside handler

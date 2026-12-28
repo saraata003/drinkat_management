@@ -72,6 +72,7 @@ const AUTH_PRIMITIVES = [
   'qcChatForbiddenResponse',
   'hrOperationsFrozenResponse',
   'CRON_SECRET',
+  'requireHrIntegrationKey',
 ];
 
 const PUBLIC_WITHOUT_SESSION = new Set([
