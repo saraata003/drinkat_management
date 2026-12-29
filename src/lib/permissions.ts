@@ -288,7 +288,9 @@ export const API_ROUTE_POLICIES: Record<string, RouteAccess> = {
   'health-db': 'owner',
   'hr/export': 'owner',
   'health/ready': 'public',
-  'integrations/hr/kpi': 'integrationKey', // GET only; HR_KPI_API_KEY bearer
+  'integrations/hr/kpi': 'integrationKey', // GET only; HR_KPI_API_KEY header
+  'integrations/hr/kpi/v2': 'integrationKey',
+  'integrations/hr/kpi/v2/tasks': 'integrationKey',
   'leave': 'session', // GET scoped per role; POST staff-level
   'leave/[id]': 'ownerOrManager',
   'manager-reports/[id]/detail': 'session', // owner or authoring manager inside handler
@@ -329,6 +331,7 @@ export const API_ROUTE_POLICIES: Record<string, RouteAccess> = {
   'issues/[id]': 'session',
   'escalation-rules': 'owner',
   'kpi/me': 'session',
+  'kpi/v2': 'session', // own result, own branch or organization per role
   'kpi/branch': 'session',
   'kpi/weights': 'owner',
   'kpi/hr-reviews': 'session',

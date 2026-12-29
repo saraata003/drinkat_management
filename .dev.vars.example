@@ -12,3 +12,6 @@ CRON_SECRET=
 
 # External HR system: GET /api/integrations/hr/kpi (32+ random characters, see docs/HR_KPI_API.md)
 # HR_KPI_API_KEY=
+
+# KPI v2 (draft). Needs migration 0030. Leave unset on production until approved, see docs/KPI_V2.md
+# KPI_V2_ENABLED=1

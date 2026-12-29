@@ -65,6 +65,8 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
       range,
       timeZone: 'Asia/Amman',
       purpose: 'operational_hr_review_only',
+      // Ratings come from v2 from 1/1/2027. These scores are for display and comparison.
+      use: 'display_and_comparison_only',
       employmentDecisionUse: false,
       count: employees.length,
       employees: employees.map((e) => toHrKpiRecord(e, scoreById.get(e.id), reviewById.get(e.id))),

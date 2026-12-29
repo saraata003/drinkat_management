@@ -720,6 +720,28 @@ model KpiPeriodScore {
   @@index([periodKey])
 }
 
+/// KPI v2 result, one row per revision. No foreign keys: results outlive the people they describe.
+model KpiV2Result {
+  id             String   @id @default(cuid())
+  /// scope:subjectId:period
+  resultId       String
+  /// branch | employee | leader
+  scope          String
+  subjectId      String
+  branchId       String
+  period         String
+  formulaVersion String
+  periodEnded    Boolean
+  revision       Int
+  contentHash    String
+  resultJson     String
+  generatedAt    DateTime
+  dataThrough    DateTime
+
+  @@unique([resultId, revision])
+  @@index([period, scope])
+}
+
 /// Unlimited HR 0–10 notes. Average in a period feeds the `hr_notes` KPI component.
 model HrNote {
   id         String   @id @default(cuid())

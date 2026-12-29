@@ -3,6 +3,8 @@ import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
 import { hasCapability } from '@/lib/permissions';
 import { KpiPanel } from '@/components/qc-ops/KpiPanel';
+import { KpiV2Panel } from '@/components/qc-ops/KpiV2Panel';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-data';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,7 +20,7 @@ export default async function KpiPage() {
   }
   return (
     <div className="app-page">
-      <KpiPanel roster={roster} />
+      {isKpiV2Enabled() ? <KpiV2Panel legacy={<KpiPanel roster={roster} />} /> : <KpiPanel roster={roster} />}
     </div>
   );
 }

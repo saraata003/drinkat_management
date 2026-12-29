@@ -19,6 +19,7 @@ import { ensureOfficialPhotoProgram } from '@/lib/photo-ops-program';
 import { sendPhotoCheckRemindersIfDue } from '@/lib/photo-reminders';
 import { purgeExpiredPhotoArchive } from '@/lib/photo-archive';
 import { computeOperationalKpisIfDue } from '@/lib/kpi-compute';
+import { computeKpiV2IfDue } from '@/lib/kpi-v2-data';
 
 /**
  * Authenticated with CRON_SECRET (query `?secret=` or `Authorization: Bearer`).
@@ -159,6 +160,13 @@ export async function GET(req: Request) {
     console.error('[cron/maintenance] KPI compute failed', e);
   }
 
+  let kpiV2: Awaited<ReturnType<typeof computeKpiV2IfDue>> = null;
+  try {
+    kpiV2 = await computeKpiV2IfDue(prisma);
+  } catch (e) {
+    console.error('[cron/maintenance] KPI v2 compute failed', e);
+  }
+
   return Response.json({
     ok: true,
     db: true,
@@ -177,5 +185,6 @@ export async function GET(req: Request) {
     photoArchivePurge,
     photoCheckScheduler: isPhotoCheckSchedulerEnabled(),
     kpi,
+    kpiV2,
   });
 }

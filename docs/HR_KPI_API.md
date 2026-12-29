@@ -1,6 +1,6 @@
 # HR KPI API
 
-Read-only feed that lets an external HR system read employee KPI scores.
+Read-only feed that lets an external HR system read employee KPI scores. For display and comparison only: ratings from 1/1/2027 come from [v2](KPI_V2.md).
 
 ```
 GET /api/integrations/hr/kpi?period=2026-12
@@ -27,6 +27,7 @@ X-API-Key: <HR_KPI_API_KEY>
   "range": "month",
   "timeZone": "Asia/Amman",
   "purpose": "operational_hr_review_only",
+  "use": "display_and_comparison_only",
   "employmentDecisionUse": false,
   "count": 1,
   "employees": [
