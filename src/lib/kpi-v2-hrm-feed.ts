@@ -1,0 +1,135 @@
+import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
+import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
+
+/** Stored v2 results in the shape the HRM reads. Pure: nothing is calculated again here. */
+
+export const LEGACY_FORMULA_VERSION = 'legacy-v1';
+
+type Rated = Pick<KpiV2Evaluation, 'score' | 'preliminaryScore' | 'reasonCode' | 'counts' | 'evidenceCoverage'>;
+
+/** published: final `score`. provisional: only `preliminaryScore`, keep out of averages. */
+export const scoreStatusOf = (r: Pick<Rated, 'score' | 'preliminaryScore'>) =>
+  r.score != null ? 'published' : r.preliminaryScore != null ? 'provisional' : 'not_rated';
+
+/** 0-100: the weakest of the three parts, so one missing source cannot hide behind the others. */
+export function coveragePercent(c: Rated['evidenceCoverage']): number {
+  const parts = [c.formulaWeight, c.qcReviewed, c.dutyKnown].filter((n): n is number => n != null);
+  return Math.round(Math.min(...parts) * 100);
+}
+
+function quality(r: Rated) {
+  return {
+    score: r.score,
+    status: scoreStatusOf(r),
+    reasonCode: r.reasonCode,
+    preliminaryScore: r.preliminaryScore,
+    evidenceCoverage: coveragePercent(r.evidenceCoverage),
+    required: r.counts.required,
+    done: r.counts.completed,
+    reviewed: r.counts.reviewed,
+    awaitingReview: r.counts.pendingQc,
+    late: r.counts.completedLate,
+    missed: r.counts.missed,
+    notDueYet: r.counts.notDueYet,
+  };
+}
+
+const periodQuality = (p: StoredKpiV2['responsibilityPeriods'][number]) =>
+  quality({
+    score: p.branchScore,
+    preliminaryScore: p.branchPreliminaryScore,
+    reasonCode: p.branchReasonCode,
+    counts: p.branchCounts,
+    evidenceCoverage: p.branchEvidenceCoverage,
+  });
+
+export function buildHrKpiV2Feed(input: {
+  period: string;
+  periodStart: string;
+  periodEnd: string;
+  generatedAt: Date;
+  results: StoredKpiV2[];
+  branches: { id: string; name: string }[];
+  employees: { id: string; name: string; role: string; status: string }[];
+  /** v1 score per employee, for comparison only. */
+  legacy: Map<string, number | null>;
+}) {
+  const branchName = new Map(input.branches.map((b) => [b.id, b.name]));
+  const person = new Map(input.employees.map((e) => [e.id, e]));
+  const branchResult = new Map(input.results.filter((r) => r.scope === 'branch').map((r) => [r.subjectId, r]));
+  return {
+    apiVersion: KPI_V2_API_VERSION,
+    formulaVersion: KPI_V2_FORMULA_VERSION,
+    // Grows whenever any result in this answer changes.
+    revision: input.results.reduce((sum, r) => sum + r.revision, 0),
+    generatedAt: input.generatedAt.toISOString(),
+    period: input.period,
+    periodStart: input.periodStart,
+    periodEnd: input.periodEnd,
+    /** The oldest one, so every number below is at least this fresh. */
+    dataThrough: input.results.reduce<string | null>((min, r) => (!min || r.dataThrough < min ? r.dataThrough : min), null),
+    timeZone: 'Asia/Amman',
+    employmentDecisionUse: false,
+    employees: input.results
+      .filter((r) => r.scope !== 'branch')
+      .map((r) => {
+        const e = person.get(r.subjectId);
+        const branch = branchResult.get(r.branchId);
+        return {
+          employeeId: r.subjectId,
+          name: e?.name ?? null,
+          role: e?.role ?? null,
+          employeeStatus: e?.status ?? null,
+          branch: { id: r.branchId, name: branchName.get(r.branchId) ?? null },
+          resultId: r.resultId,
+          revision: r.revision,
+          track: r.track,
+          score: r.score,
+          scoreStatus: scoreStatusOf(r),
+          preliminaryScore: r.preliminaryScore,
+          evidenceCoverage: coveragePercent(r.evidenceCoverage),
+          reasonCode: r.reasonCode,
+          formulaVersion: r.formulaVersion,
+          dataThrough: r.dataThrough,
+          components: r.components,
+          quality: {
+            personal: r.scope === 'employee' ? quality(r) : null,
+            branch: branch ? quality(branch) : null,
+            leader: r.scope === 'leader' ? quality(r) : null,
+          },
+          comparison: {
+            legacy: { score: input.legacy.get(r.subjectId) ?? null, formulaVersion: LEGACY_FORMULA_VERSION },
+            current: { score: r.score, formulaVersion: r.formulaVersion },
+          },
+          sharedTasksPerformed: r.sharedTasksPerformed,
+          criticalViolations: r.criticalAlerts,
+          responsibilityPeriods: r.responsibilityPeriods.map((p) => ({
+            branchId: p.branchId,
+            from: p.from,
+            to: p.to,
+            startUnknown: p.startUnknown ?? false,
+            quality: periodQuality(p),
+          })),
+        };
+      }),
+    branches: [...branchResult.values()].map((r) => ({
+      branchId: r.subjectId,
+      name: branchName.get(r.subjectId) ?? null,
+      resultId: r.resultId,
+      revision: r.revision,
+      track: r.track,
+      dataThrough: r.dataThrough,
+      quality: quality(r),
+      components: r.components,
+      criticalViolations: r.criticalAlerts,
+      leaders: r.responsibilityPeriods.map((p) => ({ employeeId: p.employeeId, from: p.from, to: p.to })),
+      periods: r.responsibilityPeriods.map((p) => ({
+        employeeId: p.employeeId,
+        from: p.from,
+        to: p.to,
+        startUnknown: p.startUnknown ?? false,
+        quality: periodQuality(p),
+      })),
+    })),
+  };
+}

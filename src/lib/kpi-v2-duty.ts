@@ -1,7 +1,6 @@
 /**
- * Duty data owned by the HRM (attendance, shifts, leave, branch days, leader responsibility).
- * The HRM API is not available yet, so `loadDutySnapshot` reports `not_linked`. When its field list
- * arrives, only that function changes: the engine reads this shape and nothing else.
+ * Duty data owned by the HRM (shifts, leave, branch days, leader responsibility). The engine reads
+ * this shape and nothing else. The HTTP side is in kpi-v2-hrm-client.ts.
  */
 export type DutyDayStatus = 'working' | 'leave' | 'holiday' | 'not_scheduled';
 
@@ -19,7 +18,14 @@ export type DutyDay = {
 export type BranchDay = { branchId: string; day: string; open: boolean };
 
 /** Inclusive dates. */
-export type ResponsibilityPeriod = { employeeId: string; branchId: string; from: string; to: string };
+export type ResponsibilityPeriod = {
+  employeeId: string;
+  branchId: string;
+  from: string;
+  to: string;
+  /** The HRM does not know the start: this leader was in place before it began keeping the log. */
+  startUnknown?: boolean;
+};
 
 export type DutySnapshot = {
   /** not_linked: no HRM yet. unavailable: linked, but it did not answer. */
@@ -31,10 +37,6 @@ export type DutySnapshot = {
 
 export function emptyDuty(state: DutySnapshot['state']): DutySnapshot {
   return { state, employeeDays: [], branchDays: [], responsibilityPeriods: [] };
-}
-
-export async function loadDutySnapshot(): Promise<DutySnapshot> {
-  return emptyDuty('not_linked');
 }
 
 /** Shorter overlaps than this do not make somebody responsible for a task window. */

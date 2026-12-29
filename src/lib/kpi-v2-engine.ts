@@ -85,12 +85,22 @@ export type KpiOccurrence = {
 /**
  * Give each per-shift task one named owner among the people whose published shift covers it, spreading
  * the load evenly. Run it before the window opens and store the outcome; a miss without a stored owner
- * stays a branch miss.
+ * stays a branch miss. An owner already named is kept while they are still on that shift.
  */
-export function distributeEmployeeTasks(occurrences: KpiOccurrence[], duty: DutySnapshot): Map<string, string> {
+export function distributeEmployeeTasks(
+  occurrences: KpiOccurrence[],
+  duty: DutySnapshot,
+  opts: {
+    /** People the app sent each task to. Without it, anyone on shift in the branch. */
+    eligible?: Map<string, Set<string>>;
+    current?: Map<string, string>;
+    /** Tasks each person already owns this period. */
+    load?: Map<string, number>;
+  } = {}
+): Map<string, string> {
   const owners = new Map<string, string>();
   if (duty.state !== 'linked') return owners;
-  const load = new Map<string, number>();
+  const load = new Map(opts.load);
   const ordered = occurrences
     .filter((o) => o.scope === 'branch' && EMPLOYEE_PHOTO_CODES.includes(o.typeCode))
     .sort(
@@ -102,12 +112,14 @@ export function distributeEmployeeTasks(occurrences: KpiOccurrence[], duty: Duty
       .filter(
         (d) =>
           d.branchId === o.branchId &&
+          (!opts.eligible || opts.eligible.get(o.taskOccurrenceId)?.has(d.employeeId)) &&
           (!o.jobGroup || !d.jobGroup || d.jobGroup === o.jobGroup) &&
           shiftOverlapMs(d, o.windowStartAt, o.dueAt) >= MIN_SHIFT_OVERLAP_MS
       )
       .map((d) => d.employeeId)
       .sort((a, b) => (load.get(a) ?? 0) - (load.get(b) ?? 0) || a.localeCompare(b));
-    const owner = candidates[0];
+    const current = opts.current?.get(o.taskOccurrenceId);
+    const owner = current && candidates.includes(current) ? current : candidates[0];
     if (!owner) continue;
     owners.set(o.taskOccurrenceId, owner);
     load.set(owner, (load.get(owner) ?? 0) + 1);
@@ -372,6 +384,8 @@ export type KpiV2Result = KpiV2Evaluation & {
     branchScore: number | null;
     branchPreliminaryScore: number | null;
     branchReasonCode: KpiReasonCode;
+    branchCounts: KpiV2Counts;
+    branchEvidenceCoverage: KpiV2Evaluation['evidenceCoverage'];
   })[];
 };
 
@@ -473,6 +487,8 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
         branchScore: part.score,
         branchPreliminaryScore: part.preliminaryScore,
         branchReasonCode: part.reasonCode,
+        branchCounts: part.counts,
+        branchEvidenceCoverage: part.evidenceCoverage,
       };
     });
   const inPeriod = (p: ResponsibilityPeriod) => p.from <= input.periodEnd && p.to >= input.periodStart;

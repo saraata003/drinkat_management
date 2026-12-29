@@ -2,14 +2,14 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { withApiErrors } from '@/lib/api-route-error';
 import { requireHrIntegrationKey } from '@/lib/hr-kpi-integration';
+import { kpiDisplayedTotal } from '@/lib/kpi-rank';
+import { KPI_STORE_MODE, parseStoredKpiExplanation, photoPeriodKeysForKpi } from '@/lib/kpi-compute';
 import { isKpiV2Enabled, parseKpiV2Period, readKpiV2Results } from '@/lib/kpi-v2-data';
-import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION } from '@/lib/kpi-v2-engine';
+import { buildHrKpiV2Feed } from '@/lib/kpi-v2-hrm-feed';
 
 export const dynamic = 'force-dynamic';
 
-const SCOPES = ['branch', 'employee', 'leader'];
-
-/** Read-only v2 feed: latest stored revision per branch, employee and leader. See docs/KPI_V2.md. */
+/** Read-only v2 feed: latest stored results per branch, employee and leader. See docs/KPI_V2.md. */
 export const GET = withApiErrors(async function GET(req: NextRequest) {
   const refused = requireHrIntegrationKey(req);
   if (refused) return refused;
@@ -19,31 +19,32 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
   const params = new URL(req.url).searchParams;
   const period = parseKpiV2Period(params.get('period'));
   if (!period) return Response.json({ error: 'period is required: YYYY-MM' }, { status: 400 });
-  const scope = params.get('scope')?.trim() || undefined;
-  if (scope && !SCOPES.includes(scope)) {
-    return Response.json({ error: 'scope must be branch, employee or leader' }, { status: 400 });
-  }
-  const results = await readKpiV2Results(prisma, {
-    period,
-    scope,
-    branchId: params.get('branchId')?.trim() || undefined,
-    subjectId: params.get('subjectId')?.trim() || undefined,
-  });
-  const [branches, employees] = await Promise.all([
+  const [results, branches, employees, legacy] = await Promise.all([
+    readKpiV2Results(prisma, { period, branchId: params.get('branchId')?.trim() || undefined }),
     prisma.branch.findMany({ select: { id: true, name: true } }),
-    prisma.employee.findMany({ select: { id: true, name: true } }),
+    prisma.employee.findMany({ select: { id: true, name: true, role: true, status: true } }),
+    prisma.kpiPeriodScore.findMany({
+      where: { periodKey: period, mode: KPI_STORE_MODE },
+      select: { employeeId: true, total: true, explanationJson: true },
+    }),
   ]);
-  const names = new Map([...branches, ...employees].map((r) => [r.id, r.name]));
+  const days = photoPeriodKeysForKpi(period);
   return Response.json(
-    {
-      apiVersion: KPI_V2_API_VERSION,
-      formulaVersion: KPI_V2_FORMULA_VERSION,
+    buildHrKpiV2Feed({
       period,
-      timeZone: 'Asia/Amman',
-      employmentDecisionUse: false,
-      count: results.length,
-      results: results.map((r) => ({ apiVersion: KPI_V2_API_VERSION, name: names.get(r.subjectId) ?? null, ...r })),
-    },
+      periodStart: days[0],
+      periodEnd: days[days.length - 1],
+      generatedAt: new Date(),
+      results,
+      branches,
+      employees,
+      legacy: new Map(
+        legacy.map((s) => {
+          const explanation = parseStoredKpiExplanation(s.explanationJson, s.total);
+          return [s.employeeId, explanation ? kpiDisplayedTotal(explanation) : null];
+        })
+      ),
+    }),
     { headers: { 'Cache-Control': 'no-store' } }
   );
 });

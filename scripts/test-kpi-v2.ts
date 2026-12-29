@@ -13,7 +13,11 @@ import {
   type KpiV2Input,
   type KpiV2Issue,
 } from '../src/lib/kpi-v2-engine';
+import { fetchHrmDuty, toDutySnapshot } from '../src/lib/kpi-v2-hrm-client';
+import { buildHrKpiV2Feed } from '../src/lib/kpi-v2-hrm-feed';
 import {
+  assignTaskOwners,
+  computeAndStoreKpiV2,
   isKpiV2Enabled,
   loadPhotoOccurrences,
   parseKpiV2Period,
@@ -364,6 +368,213 @@ async function dataTests() {
   assert.equal(rows.length, 2, 'a formula change after the period ended is traceable');
 }
 
+// 13. HRM duty API: made-up answer in the agreed shape
+const hrmDay = (date: string, status: string, shift: [string, string] | null = null, branchId: string | null = 'h-A') => ({
+  date,
+  branchId,
+  status,
+  shiftStart: shift?.[0] ?? null,
+  shiftEnd: shift?.[1] ?? null,
+  overnight: shift ? shift[1] <= shift[0] : false,
+});
+const hrmBody = (extra: object = {}) => ({
+  apiVersion: 1,
+  employees: [
+    {
+      employeeId: 'h-e1',
+      code: null,
+      days: [
+        hrmDay(dayOf(1), 'approved_leave'),
+        hrmDay(dayOf(2), 'holiday'),
+        hrmDay(dayOf(3), 'weekly_off'),
+        hrmDay(dayOf(4), 'not_scheduled'),
+        hrmDay(dayOf(5), 'not_employed', null, null),
+        hrmDay(dayOf(6), 'on_duty', ['17:00', '02:00']),
+        hrmDay(dayOf(7), 'something_new'),
+        hrmDay(dayOf(8), 'on_duty', ['08:00', '16:00']),
+      ],
+    },
+    { employeeId: 'h-unlinked', code: null, days: [hrmDay(dayOf(1), 'on_duty', ['08:00', '16:00'])] },
+  ],
+  branches: [
+    {
+      branchId: 'h-A',
+      code: null,
+      days: [
+        { date: dayOf(1), open: true, reason: 'staff_on_duty' },
+        { date: dayOf(2), open: false, reason: 'holiday' },
+        { date: dayOf(3), open: null, reason: 'no_published_shift' },
+      ],
+    },
+  ],
+  responsibilities: [
+    { branchId: 'h-A', employeeId: 'h-m1', from: null, to: dayOf(15), recorded: false },
+    { branchId: 'h-A', employeeId: 'h-m2', from: dayOf(16), to: null, recorded: true },
+  ],
+  ...extra,
+});
+const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches: { 'h-A': 'A' } };
+{
+  const duty = toDutySnapshot(hrmBody(), ids);
+  assert.deepEqual(
+    duty.employeeDays.map((d) => [d.employeeId, d.day, d.status]),
+    [
+      ['e1', dayOf(1), 'leave'],
+      ['e1', dayOf(2), 'holiday'],
+      ['e1', dayOf(3), 'not_scheduled'],
+      ['e1', dayOf(4), 'not_scheduled'],
+      ['e1', dayOf(5), 'not_scheduled'],
+      ['e1', dayOf(6), 'working'],
+      ['e1', dayOf(8), 'working'],
+    ],
+    'an unknown status or unlinked person stays unknown'
+  );
+  const night = duty.employeeDays[5];
+  assert.deepEqual([night.shiftStartAt, night.shiftEndAt], [at(dayOf(6), '17:00'), at(dayOf(7), '02:00')]);
+  assert.deepEqual(duty.branchDays.map((d) => d.open), [true, false], 'open: null is unknown');
+
+  const r = run({ occurrences: [1, 2, 3].map((n) => task(dayOf(n))), duty });
+  assert.equal(r.branch.counts.missed, 1);
+  assert.deepEqual(taskEvidence(r.input).map((t) => t.excludedBecause), [null, 'BRANCH_CLOSED', 'DUTY_UNKNOWN']);
+  assert.equal(r.branch.reasonCode, 'INCOMPLETE');
+
+  const full = run({
+    occurrences: DAYS.map((d, i) => task(d, i < 15 ? done(d) : {})),
+    duty: { ...linked(), responsibilityPeriods: duty.responsibilityPeriods },
+  });
+  const [m1, m2] = full.branch.responsibilityPeriods;
+  assert.deepEqual([m1.from, m1.to, m1.startUnknown, m1.branchScore], [dayOf(1), dayOf(15), true, 100]);
+  assert.deepEqual([m2.from, m2.to, m2.startUnknown, m2.branchScore], [dayOf(16), dayOf(31), undefined, 0]);
+
+  // 14. The feed the HRM reads
+  const stamp = { revision: 2, generatedAt: '2027-02-01T09:00:00.000Z', dataThrough: '2027-02-01T09:00:00.000Z' };
+  const feed = buildHrKpiV2Feed({
+    period: '2027-01',
+    periodStart: dayOf(1),
+    periodEnd: dayOf(31),
+    generatedAt: at('2027-02-01', '12:00'),
+    results: full.results.map((x) => ({ ...x, ...stamp })),
+    branches: [{ id: 'A', name: 'Branch A' }],
+    employees: [{ id: 'e1', name: 'Person 1', role: 'staff', status: 'active' }],
+    legacy: new Map([['e1', 40]]),
+  });
+  assert.deepEqual([feed.apiVersion, feed.revision, feed.periodStart, feed.periodEnd], [2, 10, dayOf(1), dayOf(31)]);
+  const e1 = feed.employees.find((e) => e.employeeId === 'e1')!;
+  assert.deepEqual([e1.score, e1.scoreStatus, e1.reasonCode], [null, 'not_rated', 'NO_TASKS']);
+  assert.deepEqual([e1.comparison.legacy.score, e1.quality.leader], [40, null]);
+  assert.equal(e1.quality.branch!.score, full.branch.score);
+  const branchRow = feed.branches[0];
+  assert.deepEqual(
+    Object.fromEntries(['required', 'done', 'reviewed', 'awaitingReview', 'late'].map((k) => [k, branchRow.quality[k as 'late']])),
+    { required: 31, done: 15, reviewed: 15, awaitingReview: 0, late: 0 }
+  );
+  assert.equal(branchRow.quality.evidenceCoverage, 80, 'no issues: a fifth of the formula has no evidence');
+  assert.deepEqual(branchRow.leaders.map((l) => l.employeeId), ['m1', 'm2']);
+  assert.deepEqual(branchRow.periods.map((p) => p.quality.score), [100, 0]);
+  assert.doesNotMatch(JSON.stringify(feed), /salary|contact|phone|note/i);
+}
+
+async function hrmTests() {
+  const url = 'https://hrm.test';
+  const key = 'k'.repeat(32);
+  const days = { from: dayOf(1), to: dayOf(31) };
+  const calls: { url: string; init: RequestInit }[] = [];
+  const answer = (status: number, body: unknown) =>
+    (async (u: string, init: RequestInit) => {
+      calls.push({ url: u, init });
+      return new Response(JSON.stringify(body), { status });
+    }) as unknown as typeof fetch;
+  assert.equal(await fetchHrmDuty(days, { url: '', key }), 'not_linked');
+  assert.equal(await fetchHrmDuty(days, { url, key: 'short' }), 'not_linked');
+
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    for (const [status, code] of [
+      [503, 'qc_feed_off'],
+      [401, 'api_key_invalid'],
+      [429, 'rate_limited'],
+      [400, 'bad_range'],
+      [302, ''],
+    ] as const) {
+      assert.equal(await fetchHrmDuty(days, { url, key, fetcher: answer(status, { code }) }), 'unavailable');
+    }
+    assert.equal(await fetchHrmDuty(days, { url, key, fetcher: answer(200, { apiVersion: 9 }) }), 'unavailable');
+    const down = (async () => Promise.reject(new Error('timeout'))) as unknown as typeof fetch;
+    assert.equal(await fetchHrmDuty(days, { url, key, fetcher: down }), 'unavailable');
+    const before = calls.length;
+    assert.equal(await fetchHrmDuty(days, { url: 'http://hrm.test', key, fetcher: answer(200, hrmBody()) }), 'unavailable');
+    assert.equal(calls.length, before, 'the key never goes out without https');
+  } finally {
+    console.error = quiet;
+  }
+
+  calls.length = 0;
+  const ok = { url, key, fetcher: answer(200, hrmBody()), now: 1_000 };
+  assert.equal(typeof (await fetchHrmDuty(days, ok)), 'object');
+  assert.equal(calls[0].url, `${url}/api/integrations/qc/duty?from=2027-01-01&to=2027-01-31`);
+  assert.deepEqual(calls[0].init.headers, { 'X-API-Key': key });
+  assert.equal(calls[0].init.redirect, 'manual');
+  await fetchHrmDuty(days, { ...ok, now: 60_000 });
+  assert.equal(calls.length, 1, 'read again within five minutes comes from memory');
+  await fetchHrmDuty(days, { ...ok, now: 400_000 });
+  assert.equal(calls.length, 2);
+
+  // 15. Owners: stored before the window, fixed after it opens, changed only if the shift changes
+  const shot = (n: number) =>
+    task(dayOf(n), { taskOccurrenceId: `photo:A:s:${dayOf(n)}`, typeCode: 'espresso_shot_weight' });
+  const stored = new Map<string, string>([[`photo:A:s:${dayOf(5)}`, 'gone']]);
+  const db = {
+    photoCheckTask: {
+      findMany: async () =>
+        [6, 7].flatMap((n) =>
+          ['e1', 'e2'].map((assigneeEmployeeId) => ({ scheduleId: 's', branchId: 'A', periodKey: dayOf(n), assigneeEmployeeId }))
+        ),
+    },
+    kpiV2TaskOwner: {
+      upsert: async ({ create }: { create: { taskOccurrenceId: string; employeeId: string } }) =>
+        stored.set(create.taskOccurrenceId, create.employeeId),
+      delete: async ({ where }: { where: { taskOccurrenceId: string } }) => stored.delete(where.taskOccurrenceId),
+    },
+  } as unknown as PrismaClient;
+  const asOf = at(dayOf(5), '09:00');
+  const assign = (duty: DutySnapshot) =>
+    assignTaskOwners(db, run({ asOf, occurrences: [5, 6, 7].map(shot), owners: new Map(stored), duty }).input);
+  const both = [6, 7].flatMap((n) => ['cook', 'e1', 'e2'].map((e) => works(e, dayOf(n))));
+  assert.equal(await assign(emptyDuty('unavailable')), 0);
+  assert.equal(await assign(linked({ employeeDays: both })), 2);
+  assert.deepEqual([...stored.values()], ['gone', 'e1', 'e2'], 'only people the app sent the task to; an open window is fixed');
+  assert.equal(await assign(linked({ employeeDays: both })), 0, 'the same shifts change nothing');
+  const onLeave = both.map((d) => (d.employeeId === 'e1' ? { ...d, status: 'leave' as const } : d));
+  assert.equal(await assign(linked({ employeeDays: onLeave })), 1);
+  assert.equal(stored.get(`photo:A:s:${dayOf(6)}`), 'e2', 'leave approved before the window moves the task');
+  assert.equal(await assign(linked()), 2);
+  assert.equal(stored.size, 1, 'nobody on shift: back to the branch');
+}
+
+// 16. An HRM outage keeps the stored result
+async function outageTest() {
+  const none = { findMany: async () => [] };
+  const saved: unknown[] = [];
+  const db = {
+    branch: { findMany: async () => [{ id: 'A' }, { id: 'B' }] },
+    employee: none,
+    escalationRule: none,
+    issue: none,
+    inspectionTask: none,
+    photoCheckSchedule: none,
+    photoCheckTask: { ...none, groupBy: async () => [] },
+    kpiV2TaskOwner: none,
+    kpiV2Result: {
+      findMany: async () => [{ resultId: 'branch:A:2027-01' }],
+      findFirst: async () => null,
+      create: async ({ data }: { data: { resultId: string } }) => saved.push(data.resultId),
+    },
+  } as unknown as PrismaClient;
+  await computeAndStoreKpiV2(db, '2027-01', { duty: emptyDuty('unavailable') });
+  assert.deepEqual(saved, ['branch:B:2027-01'], 'only a subject with no result yet is marked unavailable');
+}
+
 assert.equal(parseKpiV2Period('2027-01'), '2027-01');
 for (const bad of [null, '', '2027-13', '2027-W01', '2027-01-01']) assert.equal(parseKpiV2Period(bad), null);
 delete process.env.KPI_V2_ENABLED;
@@ -382,7 +593,7 @@ for (const route of ['v2/route.ts', 'v2/tasks/route.ts']) {
   assert.doesNotMatch(src, /\.(create|update|upsert|delete)(Many)?\(|computeAndStore/);
 }
 
-dataTests().then(
+dataTests().then(hrmTests).then(outageTest).then(
   () => console.log('OK: KPI v2'),
   (e) => {
     console.error(e);

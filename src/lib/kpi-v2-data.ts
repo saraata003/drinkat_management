@@ -4,10 +4,13 @@ import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { parseTemplateFields } from '@/lib/formTemplate';
 import { kpiPeriodInstantBounds, KPI_ROSTER_ROLES, monthPeriodKey, photoPeriodKeysForKpi } from '@/lib/kpi-compute';
 import { answerQualityParts } from '@/lib/kpi-engine';
-import { loadDutySnapshot, type DutySnapshot } from '@/lib/kpi-v2-duty';
+import type { DutySnapshot } from '@/lib/kpi-v2-duty';
+import { loadDutySnapshot } from '@/lib/kpi-v2-hrm-client';
 import {
   classifyTaskScope,
   computeKpiV2,
+  distributeEmployeeTasks,
+  EMPLOYEE_PHOTO_CODES,
   type KpiOccurrence,
   type KpiV2Input,
   type KpiV2Issue,
@@ -228,8 +231,12 @@ export async function loadKpiV2Input(
   const dayKeys = photoPeriodKeysForKpi(period);
   const bounds = kpiPeriodInstantBounds(period)!;
   const days = { from: dayKeys[0], to: dayKeys[dayKeys.length - 1] };
-  const [duty, branches, employees, rules, photos, inspections, issueRows] = await Promise.all([
-    opts.duty ?? loadDutySnapshot(),
+  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows] = await Promise.all([
+    opts.duty ?? loadDutySnapshot(prisma, days),
+    prisma.kpiV2TaskOwner.findMany({
+      where: { day: { gte: days.from, lte: days.to } },
+      select: { taskOccurrenceId: true, employeeId: true },
+    }),
     prisma.branch.findMany({ where: { id: opts.branchId }, select: { id: true }, orderBy: { id: 'asc' } }),
     prisma.employee.findMany({
       where: { status: { not: 'terminated' }, role: { in: [...KPI_ROSTER_ROLES] }, branchId: opts.branchId },
@@ -281,6 +288,7 @@ export async function loadKpiV2Input(
     branches,
     employees,
     occurrences: [...photos, ...inspections.occurrences],
+    owners: new Map(ownerRows.map((r) => [r.taskOccurrenceId, r.employeeId])),
     issues,
     rules,
     duty,
@@ -330,15 +338,79 @@ export async function saveKpiV2Result(
   return { revision, changed: true };
 }
 
+/**
+ * Name an owner for each per-shift task whose window has not opened yet, and store it. Once a window
+ * opens its owner is fixed. Adds the new owners to `input`.
+ */
+export async function assignTaskOwners(prisma: PrismaClient, input: KpiV2Input): Promise<number> {
+  if (input.duty.state !== 'linked') return 0;
+  const upcoming = input.occurrences.filter(
+    (o) => o.scope === 'branch' && EMPLOYEE_PHOTO_CODES.includes(o.typeCode) && o.windowStartAt > input.asOf
+  );
+  if (!upcoming.length) return 0;
+  const rows = await prisma.photoCheckTask.findMany({
+    where: {
+      periodKey: { gte: input.periodStart, lte: input.periodEnd },
+      windowStartAt: { gt: input.asOf },
+      status: { in: OPEN },
+      type: { code: { in: [...EMPLOYEE_PHOTO_CODES] } },
+      assignee: { role: 'staff', status: 'active' },
+    },
+    select: { scheduleId: true, branchId: true, periodKey: true, assigneeEmployeeId: true },
+  });
+  const eligible = new Map<string, Set<string>>();
+  for (const r of rows) {
+    const id = `photo:${r.branchId}:${r.scheduleId}:${r.periodKey}`;
+    eligible.set(id, (eligible.get(id) ?? new Set()).add(r.assigneeEmployeeId));
+  }
+  const current = input.owners ?? new Map<string, string>();
+  const upcomingIds = new Set(upcoming.map((o) => o.taskOccurrenceId));
+  const load = new Map<string, number>();
+  for (const [id, employeeId] of current) {
+    if (!upcomingIds.has(id)) load.set(employeeId, (load.get(employeeId) ?? 0) + 1);
+  }
+  const next = distributeEmployeeTasks(upcoming, input.duty, { eligible, current, load });
+  let changed = 0;
+  for (const o of upcoming) {
+    const id = o.taskOccurrenceId;
+    const employeeId = next.get(id);
+    if (employeeId === current.get(id)) continue;
+    changed += 1;
+    if (employeeId) {
+      await prisma.kpiV2TaskOwner.upsert({
+        where: { taskOccurrenceId: id },
+        create: { taskOccurrenceId: id, day: o.day, employeeId, assignedAt: input.asOf },
+        update: { employeeId, assignedAt: input.asOf },
+      });
+      current.set(id, employeeId);
+    } else {
+      await prisma.kpiV2TaskOwner.delete({ where: { taskOccurrenceId: id } });
+      current.delete(id);
+    }
+  }
+  input.owners = current;
+  return changed;
+}
+
 export async function computeAndStoreKpiV2(
   prisma: PrismaClient,
   period: string,
   opts: { asOf?: Date; duty?: DutySnapshot } = {}
 ): Promise<{ results: number; changed: number }> {
   const input = await loadKpiV2Input(prisma, period, opts);
+  await assignTaskOwners(prisma, input);
   const results = computeKpiV2(input);
+  // An HRM outage must not replace a good result with an empty one: keep it, and let its
+  // `dataThrough` show how old it is.
+  const keep =
+    input.duty.state === 'unavailable'
+      ? new Set(
+          (await prisma.kpiV2Result.findMany({ where: { period }, select: { resultId: true } })).map((r) => r.resultId)
+        )
+      : null;
   let changed = 0;
   for (const result of results) {
+    if (keep?.has(result.resultId)) continue;
     if ((await saveKpiV2Result(prisma, result, input.asOf)).changed) changed += 1;
   }
   return { results: results.length, changed };

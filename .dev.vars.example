@@ -15,3 +15,6 @@ CRON_SECRET=
 
 # KPI v2 (draft). Needs migration 0030. Leave unset on production until approved, see docs/KPI_V2.md
 # KPI_V2_ENABLED=1
+# HRM duty feed for KPI v2 (shifts, leave, closures). Key 32+ characters, the HRM's QC_READ_API_KEY value.
+# HRM_DUTY_API_URL=https://hrm.example
+# HRM_DUTY_API_KEY=

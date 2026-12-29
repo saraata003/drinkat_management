@@ -18,3 +18,12 @@ CREATE TABLE IF NOT EXISTS "KpiV2Result" (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS "KpiV2Result_resultId_revision_key" ON "KpiV2Result"("resultId", "revision");
 CREATE INDEX IF NOT EXISTS "KpiV2Result_period_scope_idx" ON "KpiV2Result"("period", "scope");
+
+-- Who a per-shift task belongs to, stored before its window opens.
+CREATE TABLE IF NOT EXISTS "KpiV2TaskOwner" (
+  "taskOccurrenceId" TEXT NOT NULL PRIMARY KEY,
+  "day" TEXT NOT NULL,
+  "employeeId" TEXT NOT NULL,
+  "assignedAt" DATETIME NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "KpiV2TaskOwner_day_idx" ON "KpiV2TaskOwner"("day");

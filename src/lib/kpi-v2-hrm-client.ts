@@ -1,0 +1,181 @@
+import type { PrismaClient } from '@prisma/client';
+import {
+  emptyDuty,
+  type BranchDay,
+  type DutyDay,
+  type DutyDayStatus,
+  type DutySnapshot,
+  type ResponsibilityPeriod,
+} from '@/lib/kpi-v2-duty';
+
+/** Read-only client for the HRM duty API: GET /api/integrations/qc/duty?from&to with X-API-Key. */
+
+const MIN_KEY_LENGTH = 32;
+const TIMEOUT_MS = 15_000;
+/** The HRM allows 30 reads a minute for everybody, and the paged task feed asks for the same month. */
+const CACHE_MS = 5 * 60_000;
+
+/** QcAppConfig row linking HRM ids to ids here: {"employees":{"<hrm>":"<here>"},"branches":{...}} */
+export const HRM_ID_MAP_KEY = 'hrm_id_map:v1';
+
+const STATUS: Record<string, DutyDayStatus> = {
+  on_duty: 'working',
+  approved_leave: 'leave',
+  holiday: 'holiday',
+  weekly_off: 'not_scheduled',
+  not_scheduled: 'not_scheduled',
+  not_employed: 'not_scheduled',
+};
+
+type HrmDutyResponse = {
+  apiVersion: number;
+  employees: {
+    employeeId: string;
+    days: {
+      date: string;
+      branchId: string | null;
+      status: string;
+      shiftStart: string | null;
+      shiftEnd: string | null;
+      overnight?: boolean;
+    }[];
+  }[];
+  branches: { branchId: string; days: { date: string; open: boolean | null }[] }[];
+  responsibilities: { branchId: string; employeeId: string; from: string | null; to: string | null }[];
+};
+
+export type HrmIdMap = { employees: Record<string, string>; branches: Record<string, string> };
+
+/** Jordan has stayed on UTC+3 all year since 2022. */
+const ammanInstant = (day: string, hm: string, addDays = 0) =>
+  new Date(new Date(`${day}T${hm}:00+03:00`).getTime() + addDays * 86_400_000);
+
+/**
+ * HRM response to the shape the engine reads. Anything unknown (an unlinked person, a status we do not
+ * know, `open: null`) is left out, and the engine treats a missing day as unknown, never as a miss.
+ */
+export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapshot {
+  const employeeDays: DutyDay[] = [];
+  for (const e of body.employees) {
+    const employeeId = ids.employees[e.employeeId];
+    if (!employeeId) continue;
+    for (const d of e.days) {
+      const status = STATUS[d.status];
+      const branchId = d.branchId ? ids.branches[d.branchId] : undefined;
+      if (!status) continue;
+      if (status !== 'working') {
+        employeeDays.push({ employeeId, day: d.date, status, branchId });
+        continue;
+      }
+      if (!d.shiftStart || !d.shiftEnd) continue;
+      const endsNextDay = d.overnight === true || d.shiftEnd <= d.shiftStart;
+      employeeDays.push({
+        employeeId,
+        day: d.date,
+        status,
+        branchId,
+        shiftStartAt: ammanInstant(d.date, d.shiftStart),
+        shiftEndAt: ammanInstant(d.date, d.shiftEnd, endsNextDay ? 1 : 0),
+      });
+    }
+  }
+  const branchDays: BranchDay[] = [];
+  for (const b of body.branches) {
+    const branchId = ids.branches[b.branchId];
+    if (!branchId) continue;
+    for (const d of b.days) if (typeof d.open === 'boolean') branchDays.push({ branchId, day: d.date, open: d.open });
+  }
+  const responsibilityPeriods: ResponsibilityPeriod[] = [];
+  for (const r of body.responsibilities) {
+    const branchId = ids.branches[r.branchId];
+    const employeeId = ids.employees[r.employeeId];
+    if (!branchId || !employeeId) continue;
+    responsibilityPeriods.push({
+      employeeId,
+      branchId,
+      from: r.from ?? '0001-01-01',
+      to: r.to ?? '9999-12-31',
+      ...(r.from ? {} : { startUnknown: true }),
+    });
+  }
+  return { state: 'linked', employeeDays, branchDays, responsibilityPeriods };
+}
+
+function isDutyResponse(body: unknown): body is HrmDutyResponse {
+  const b = body as HrmDutyResponse | null;
+  return (
+    b?.apiVersion === 1 &&
+    Array.isArray(b.employees) &&
+    b.employees.every((e) => Array.isArray(e?.days)) &&
+    Array.isArray(b.branches) &&
+    b.branches.every((x) => Array.isArray(x?.days)) &&
+    Array.isArray(b.responsibilities)
+  );
+}
+
+const cache = new Map<string, { at: number; body: HrmDutyResponse }>();
+
+/** No URL or key: not linked. Any refusal, timeout or unexpected answer: unavailable. Never throws. */
+export async function fetchHrmDuty(
+  days: { from: string; to: string },
+  opts: { url?: string; key?: string; fetcher?: typeof fetch; now?: number } = {}
+): Promise<HrmDutyResponse | 'not_linked' | 'unavailable'> {
+  const url = (opts.url ?? process.env.HRM_DUTY_API_URL)?.trim();
+  const key = (opts.key ?? process.env.HRM_DUTY_API_KEY)?.trim() ?? '';
+  if (!url || key.length < MIN_KEY_LENGTH) return 'not_linked';
+  const now = opts.now ?? Date.now();
+  const cacheKey = `${url}|${days.from}|${days.to}`;
+  const hit = cache.get(cacheKey);
+  if (hit && now - hit.at < CACHE_MS) return hit.body;
+  try {
+    const target = new URL('/api/integrations/qc/duty', url);
+    if (target.protocol !== 'https:') throw new Error('HRM_DUTY_API_URL must be https');
+    target.search = new URLSearchParams(days).toString();
+    const res = await (opts.fetcher ?? fetch)(target.toString(), {
+      headers: { 'X-API-Key': key },
+      // A followed redirect would carry the key to another host.
+      redirect: 'manual',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (res.status !== 200) {
+      const code = ((await res.json().catch(() => null)) as { code?: string } | null)?.code;
+      throw new Error(`HTTP ${res.status} ${code ?? ''}`.trim());
+    }
+    const body: unknown = await res.json();
+    if (!isDutyResponse(body)) throw new Error('unexpected response shape');
+    cache.set(cacheKey, { at: now, body });
+    return body;
+  } catch (e) {
+    console.error('[kpi-v2] HRM duty read failed:', e instanceof Error ? e.message : 'unknown error');
+    return 'unavailable';
+  }
+}
+
+/** Saved links first; an HRM id that already equals an id here needs no link. */
+export async function loadHrmIdMap(prisma: PrismaClient): Promise<HrmIdMap> {
+  const [row, employees, branches] = await Promise.all([
+    prisma.qcAppConfig.findUnique({ where: { key: HRM_ID_MAP_KEY } }),
+    prisma.employee.findMany({ select: { id: true } }),
+    prisma.branch.findMany({ select: { id: true } }),
+  ]);
+  let saved: Partial<HrmIdMap> = {};
+  try {
+    saved = (JSON.parse(row?.value ?? '{}') ?? {}) as Partial<HrmIdMap>;
+  } catch {
+    console.error(`[kpi-v2] ${HRM_ID_MAP_KEY} is not valid JSON`);
+  }
+  const own = (rows: { id: string }[]) => Object.fromEntries(rows.map((r) => [r.id, r.id]));
+  return {
+    employees: { ...own(employees), ...saved.employees },
+    branches: { ...own(branches), ...saved.branches },
+  };
+}
+
+export async function loadDutySnapshot(
+  prisma: PrismaClient,
+  days: { from: string; to: string }
+): Promise<DutySnapshot> {
+  const body = await fetchHrmDuty(days);
+  if (typeof body === 'string') return emptyDuty(body);
+  return toDutySnapshot(body, await loadHrmIdMap(prisma));
+}

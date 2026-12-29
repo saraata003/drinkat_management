@@ -742,6 +742,16 @@ model KpiV2Result {
   @@index([period, scope])
 }
 
+/// KPI v2: who a per-shift task belongs to, stored before its window opens.
+model KpiV2TaskOwner {
+  taskOccurrenceId String   @id
+  day              String
+  employeeId       String
+  assignedAt       DateTime
+
+  @@index([day])
+}
+
 /// Unlimited HR 0–10 notes. Average in a period feeds the `hr_notes` KPI component.
 model HrNote {
   id         String   @id @default(cuid())
