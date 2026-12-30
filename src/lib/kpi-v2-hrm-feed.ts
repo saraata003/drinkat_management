@@ -92,8 +92,11 @@ export function buildHrKpiV2Feed(input: {
           formulaVersion: r.formulaVersion,
           dataThrough: r.dataThrough,
           components: r.components,
+          rated: r.rated,
+          weights: r.parts ? { personal: r.parts.personal.weight, branchOnShift: r.parts.branchOnShift.weight } : null,
           quality: {
-            personal: r.scope === 'employee' ? quality(r) : null,
+            personal: r.scope === 'employee' ? quality(r.parts?.personal ?? r) : null,
+            branchOnShift: r.parts ? quality(r.parts.branchOnShift) : null,
             branch: branch ? quality(branch) : null,
             leader: r.scope === 'leader' ? quality(r) : null,
           },

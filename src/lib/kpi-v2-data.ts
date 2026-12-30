@@ -37,6 +37,23 @@ export function parseKpiV2Period(raw: string | null | undefined): string | null 
   return m && Number(m[1]) >= 1 && Number(m[1]) <= 12 ? m[0] : null;
 }
 
+/** QcAppConfig row: {"employees":["<id here>"]}. The staff who get named tasks and a personal score. */
+export const KPI_FULL_TIME_KEY = 'kpi_full_time:v1';
+
+/** The owner's list. Without one, or when it cannot be read, everyone marked full-time in the app. */
+export function parseFullTime(
+  value: string | null | undefined,
+  employees: { id: string; role: string; employmentType: string }[]
+): Set<string> {
+  try {
+    const list = (JSON.parse(value ?? '') as { employees?: unknown }).employees;
+    if (Array.isArray(list)) return new Set(list.filter((id): id is string => typeof id === 'string'));
+  } catch {
+    // No list yet.
+  }
+  return new Set(employees.filter((e) => e.role === 'staff' && e.employmentType !== 'part_time').map((e) => e.id));
+}
+
 const OPEN = ['scheduled', 'due', 'in_progress', 'overdue'];
 
 /**
@@ -231,7 +248,7 @@ export async function loadKpiV2Input(
   const dayKeys = photoPeriodKeysForKpi(period);
   const bounds = kpiPeriodInstantBounds(period)!;
   const days = { from: dayKeys[0], to: dayKeys[dayKeys.length - 1] };
-  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows] = await Promise.all([
+  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows, fullTime] = await Promise.all([
     opts.duty ?? loadDutySnapshot(prisma, days),
     prisma.kpiV2TaskOwner.findMany({
       where: { day: { gte: days.from, lte: days.to } },
@@ -240,7 +257,7 @@ export async function loadKpiV2Input(
     prisma.branch.findMany({ where: { id: opts.branchId }, select: { id: true }, orderBy: { id: 'asc' } }),
     prisma.employee.findMany({
       where: { status: { not: 'terminated' }, role: { in: [...KPI_ROSTER_ROLES] }, branchId: opts.branchId },
-      select: { id: true, role: true, branchId: true },
+      select: { id: true, role: true, branchId: true, employmentType: true },
       orderBy: { id: 'asc' },
     }),
     prisma.escalationRule.findMany({
@@ -265,6 +282,7 @@ export async function loadKpiV2Input(
         verifiedAt: true,
       },
     }),
+    prisma.qcAppConfig.findUnique({ where: { key: KPI_FULL_TIME_KEY } }),
   ]);
   const issues = issueRows.map(
     (i): KpiV2Issue => ({
@@ -287,6 +305,7 @@ export async function loadKpiV2Input(
     asOf: opts.asOf ?? new Date(),
     branches,
     employees,
+    fullTime: parseFullTime(fullTime?.value, employees),
     occurrences: [...photos, ...inspections.occurrences],
     owners: new Map(ownerRows.map((r) => [r.taskOccurrenceId, r.employeeId])),
     issues,
@@ -369,7 +388,7 @@ export async function assignTaskOwners(prisma: PrismaClient, input: KpiV2Input):
   for (const [id, employeeId] of current) {
     if (!upcomingIds.has(id)) load.set(employeeId, (load.get(employeeId) ?? 0) + 1);
   }
-  const next = distributeEmployeeTasks(upcoming, input.duty, { eligible, current, load });
+  const next = distributeEmployeeTasks(upcoming, input.duty, { eligible, current, load, fullTime: input.fullTime });
   let changed = 0;
   for (const o of upcoming) {
     const id = o.taskOccurrenceId;

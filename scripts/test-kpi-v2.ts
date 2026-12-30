@@ -20,6 +20,7 @@ import {
   computeAndStoreKpiV2,
   isKpiV2Enabled,
   loadPhotoOccurrences,
+  parseFullTime,
   parseKpiV2Period,
   saveKpiV2Result,
 } from '../src/lib/kpi-v2-data';
@@ -82,6 +83,7 @@ function run(extra: Partial<KpiV2Input>) {
       { id: 'm1', role: 'manager', branchId: 'A' },
       { id: 'm2', role: 'manager', branchId: 'A' },
     ],
+    fullTime: new Set(['e1', 'e2']),
     occurrences: [],
     issues: [],
     rules: [],
@@ -286,7 +288,7 @@ const issue = (n: number, extra: Partial<KpiV2Issue> = {}): KpiV2Issue => ({
     occurrences: [...DAYS.slice(0, 15).map((d) => own(d, 'A')), ...DAYS.slice(15).map((d) => own(d, 'B'))],
     duty: linked({ employeeDays: DAYS.map((d, i) => works('e1', d, { branchId: i < 15 ? 'A' : 'B' })) }),
   });
-  assert.equal(moved.get('e1').score, 100);
+  assert.equal(moved.get('e1').parts!.personal.score, 100);
   assert.equal(moved.get('e1').counts.required, 31, 'one result across both branches');
 }
 
@@ -322,6 +324,58 @@ assert.equal(run({ occurrences: [task(dayOf(1), done(dayOf(1))), task(dayOf(1))]
 
 // 12. Before 2027 is archive
 assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '2026-12-31' }).branch.track, 'archive');
+
+// 12b. Full-time staff: 60% own tasks, 40% the branch while they were on shift
+{
+  const own = DAYS.slice(0, 20).map((d, i) =>
+    task(d, { taskOccurrenceId: `shot:${d}`, typeCode: 'espresso_shot_weight', ...(i < 16 ? done(d) : {}) })
+  );
+  // e1 works the first 20 days. The branch does well then and misses everything after.
+  const shared = DAYS.map((d, i) => task(d, i < 20 ? done(d, 'approved', 'e2') : {}));
+  const duty = linked({ employeeDays: DAYS.map((d, i) => works('e1', d, i < 20 ? {} : { status: 'not_scheduled' })) });
+  const owners = new Map(own.map((o) => [o.taskOccurrenceId, 'e1']));
+  const input = { occurrences: [...own, ...shared], owners, duty };
+  const e1 = run(input).get('e1');
+  assert.equal(e1.parts!.personal.score, 87.5, '(80*50 + 100*30) / 80');
+  assert.equal(e1.parts!.branchOnShift.score, 100, 'days off do not count against them');
+  assert.equal(e1.parts!.branchOnShift.counts.required, 20);
+  assert.equal(e1.score, 92.5, '87.5 * 60% + 100 * 40%');
+  assert.equal(e1.counts.required, 20, 'counts are the personal part');
+  assert.equal(e1.sharedTasksPerformed!.completed, 0, 'e1 sent no shared photo and loses nothing for it');
+
+  // Not on the list: work is recorded, no score
+  const partTime = run({ ...input, fullTime: new Set(['e1']) }).get('e2');
+  assert.deepEqual([partTime.rated, partTime.score, partTime.preliminaryScore], [false, null, null]);
+  assert.equal(partTime.sharedTasksPerformed!.completed, 20);
+
+  // A colleague did the named task first: it counts on the branch, not for or against the owner
+  const covered = own.map((o, i) => (i < 5 ? { ...o, performedByEmployeeId: 'e2' } : o));
+  const r = run({ ...input, occurrences: [...covered, ...shared] });
+  assert.equal(r.get('e1').counts.required, 15);
+  assert.equal(r.branch.counts.required, 36);
+
+  // One part missing: no number at all
+  const onlyBranch = run({ occurrences: shared, duty }).get('e1');
+  assert.deepEqual([onlyBranch.score, onlyBranch.preliminaryScore, onlyBranch.reasonCode], [null, null, 'INCOMPLETE']);
+
+  // Named tasks go to full-time staff only
+  const both = linked({ employeeDays: DAYS.flatMap((d) => [works('e1', d), works('e2', d)]) });
+  assert.deepEqual(new Set(distributeEmployeeTasks(own, both, { fullTime: new Set(['e2']) }).values()), new Set(['e2']));
+
+  // An issue assigned to them is judged once, in the personal part
+  const mine = [1, 2, 3].map((n) => issue(n, { assigneeEmployeeId: 'e1' }));
+  const withIssues = run({ ...input, issues: mine }).get('e1');
+  assert.equal(withIssues.parts!.personal.evidenceCoverage.formulaWeight, 1);
+  assert.equal(withIssues.parts!.branchOnShift.evidenceCoverage.formulaWeight, 0.8);
+
+  const staff = [
+    { id: 'f', role: 'staff', employmentType: 'full_time' },
+    { id: 'p', role: 'staff', employmentType: 'part_time' },
+    { id: 'm', role: 'manager', employmentType: 'full_time' },
+  ];
+  assert.deepEqual([...parseFullTime(null, staff)], ['f']);
+  assert.deepEqual([...parseFullTime('{"employees":["p"]}', staff)], ['p'], 'the owner list wins');
+}
 
 async function dataTests() {
   // Stored rows: 8 possible submitters plus a duplicate submit are still one task each
@@ -565,6 +619,7 @@ async function outageTest() {
     photoCheckSchedule: none,
     photoCheckTask: { ...none, groupBy: async () => [] },
     kpiV2TaskOwner: none,
+    qcAppConfig: { findUnique: async () => null },
     kpiV2Result: {
       findMany: async () => [{ resultId: 'branch:A:2027-01' }],
       findFirst: async () => null,

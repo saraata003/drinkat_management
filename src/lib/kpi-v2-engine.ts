@@ -13,12 +13,15 @@ import {
 
 export const KPI_V2_API_VERSION = 2;
 /** Change this whenever a rule, weight or minimum changes: it forces a new revision of every result. */
-export const KPI_V2_FORMULA_VERSION = '2027.1-draft';
+export const KPI_V2_FORMULA_VERSION = '2027.2-draft';
 export const KPI_V2_OFFICIAL_FROM = '2027-01-01';
 
-/** Branch formula as specified. Employee and leader reuse it until their own is approved. */
+/** Branch formula as specified. Each part of an employee's score, and leaders' own tasks, use it too. */
 export const KPI_V2_WEIGHTS = { on_time_execution: 50, approved_quality: 30, issue_resolution: 20 } as const;
 export const KPI_V2_MINIMUMS = { on_time_execution: 10, approved_quality: 10, issue_resolution: 3 } as const;
+
+/** Full-time staff: their own tasks, and how the branch did while they were on shift. */
+export const KPI_V2_EMPLOYEE_WEIGHTS = { personal: 60, branch_on_shift: 40 } as const;
 
 export type KpiScope = 'branch' | 'employee' | 'leader';
 export type KpiV2ComponentKey = keyof typeof KPI_V2_WEIGHTS;
@@ -96,6 +99,8 @@ export function distributeEmployeeTasks(
     current?: Map<string, string>;
     /** Tasks each person already owns this period. */
     load?: Map<string, number>;
+    /** Only these people get named tasks. Without it, anyone eligible. */
+    fullTime?: Set<string>;
   } = {}
 ): Map<string, string> {
   const owners = new Map<string, string>();
@@ -112,6 +117,7 @@ export function distributeEmployeeTasks(
       .filter(
         (d) =>
           d.branchId === o.branchId &&
+          (!opts.fullTime || opts.fullTime.has(d.employeeId)) &&
           (!opts.eligible || opts.eligible.get(o.taskOccurrenceId)?.has(d.employeeId)) &&
           (!o.jobGroup || !d.jobGroup || d.jobGroup === o.jobGroup) &&
           shiftOverlapMs(d, o.windowStartAt, o.dueAt) >= MIN_SHIFT_OVERLAP_MS
@@ -354,6 +360,53 @@ function evaluate(
   };
 }
 
+export type EmployeePart = Pick<
+  KpiV2Evaluation,
+  'score' | 'preliminaryScore' | 'reasonCode' | 'counts' | 'evidenceCoverage'
+> & { weight: number };
+export type EmployeeParts = { personal: EmployeePart; branchOnShift: EmployeePart };
+
+/** The worst reason of the two parts. One part with nothing to measure leaves the whole incomplete. */
+const REASON_ORDER: KpiReasonCode[] = ['SOURCE_UNAVAILABLE', 'HRM_NOT_LINKED', 'INCOMPLETE', 'AWAITING_REVIEW'];
+
+/** 60/40 for full-time staff. No number unless both parts have one, so neither can stand in for the other. */
+function combineEmployee(personal: KpiV2Evaluation, team: KpiV2Evaluation) {
+  const both = [personal, team];
+  const reasonCode: KpiReasonCode = both.every((p) => p.reasonCode === 'NO_TASKS')
+    ? 'NO_TASKS'
+    : both.every((p) => p.reasonCode === 'OK')
+      ? 'OK'
+      : REASON_ORDER.find((code) => both.some((p) => p.reasonCode === code)) ?? 'INCOMPLETE';
+  const [mine, branch] = both.map((p) => p.score ?? p.preliminaryScore);
+  const { personal: pw, branch_on_shift: bw } = KPI_V2_EMPLOYEE_WEIGHTS;
+  const total = mine == null || branch == null ? null : round1((mine * pw + branch * bw) / 100);
+  const weakest = (key: 'qcReviewed' | 'dutyKnown') => {
+    const known = both.map((p) => p.evidenceCoverage[key]).filter((n): n is number => n != null);
+    return known.length ? Math.min(...known) : null;
+  };
+  const partOf = (p: KpiV2Evaluation, weight: number): EmployeePart => ({
+    weight,
+    score: p.score,
+    preliminaryScore: p.preliminaryScore,
+    reasonCode: p.reasonCode,
+    counts: p.counts,
+    evidenceCoverage: p.evidenceCoverage,
+  });
+  return {
+    score: reasonCode === 'OK' ? total : null,
+    preliminaryScore: reasonCode === 'OK' ? null : total,
+    reasonCode,
+    evidenceCoverage: {
+      formulaWeight: round3(
+        (personal.evidenceCoverage.formulaWeight * pw + team.evidenceCoverage.formulaWeight * bw) / 100
+      ),
+      qcReviewed: weakest('qcReviewed'),
+      dutyKnown: weakest('dutyKnown'),
+    },
+    parts: { personal: partOf(personal, pw), branchOnShift: partOf(team, bw) },
+  };
+}
+
 export type CriticalAlert = {
   issueId: string;
   taskOccurrenceId: string | null;
@@ -376,6 +429,10 @@ export type KpiV2Result = KpiV2Evaluation & {
   /** `archive` before 1/1/2027: kept for reference, never an official rating. */
   track: 'official' | 'archive';
   formulaVersion: string;
+  /** false: staff outside the full-time list. Their work counts on the branch and they get no score. */
+  rated: boolean;
+  /** Full-time staff only: the two parts behind `score`. `counts` and `components` are the personal part. */
+  parts: EmployeeParts | null;
   /** Shown whatever the score is, and never part of it. */
   criticalAlerts: CriticalAlert[];
   /** Shared branch tasks this person carried out. Recorded, not scored. */
@@ -398,6 +455,8 @@ export type KpiV2Input = {
   asOf: Date;
   branches: { id: string }[];
   employees: { id: string; role: string; branchId: string }[];
+  /** Staff who get named tasks and a personal score. */
+  fullTime: Set<string>;
   occurrences: KpiOccurrence[];
   /** Owners stored before the task window, by taskOccurrenceId. */
   owners?: Map<string, string>;
@@ -406,7 +465,10 @@ export type KpiV2Input = {
   duty: DutySnapshot;
 };
 
-/** One entry per task, with the owner stored before its window applied. */
+/**
+ * One entry per task, with the owner stored before its window applied. When a colleague did it first,
+ * it counts on the branch: the owner neither gains from their work nor loses by it.
+ */
 function resolveOccurrences(input: KpiV2Input): KpiOccurrence[] {
   const byId = new Map<string, KpiOccurrence>();
   for (const o of input.occurrences) {
@@ -414,7 +476,8 @@ function resolveOccurrences(input: KpiV2Input): KpiOccurrence[] {
     const owner = input.owners?.get(o.taskOccurrenceId);
     byId.set(
       o.taskOccurrenceId,
-      owner && o.scope === 'branch' ? { ...o, scope: 'employee', responsibleEmployeeId: owner } : o
+      owner && o.scope === 'branch' && (!o.performedByEmployeeId || o.performedByEmployeeId === owner)
+        ? { ...o, scope: 'employee', responsibleEmployeeId: owner } : o
     );
   }
   return [...byId.values()];
@@ -493,11 +556,38 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
     });
   const inPeriod = (p: ResponsibilityPeriod) => p.from <= input.periodEnd && p.to >= input.periodStart;
 
+  /** Shared tasks and issues of the branch while this person was on shift there. */
+  const branchOnShift = (employeeId: string) => {
+    const shifts = (duty.employee.get(employeeId) ?? []).filter((d) => d.status === 'working');
+    const at = (d: DutyDay, branchId: string | null) => !d.branchId || d.branchId === branchId;
+    return evaluate(
+      shared.filter((o) =>
+        shifts.some((d) => at(d, o.branchId) && shiftOverlapMs(d, o.windowStartAt, o.dueAt) >= MIN_SHIFT_OVERLAP_MS)
+      ),
+      issues.filter(
+        (i) =>
+          // Already in the personal part when it is assigned to them.
+          i.assigneeEmployeeId !== employeeId &&
+          shifts.some(
+            (d) =>
+              at(d, i.branchId) &&
+              d.shiftStartAt &&
+              d.shiftEndAt &&
+              i.createdAt >= d.shiftStartAt &&
+              i.createdAt < d.shiftEndAt
+          )
+      ),
+      ctx
+    );
+  };
+
   const branchResults = input.branches.map((b): KpiV2Result => {
     const own = issues.filter((i) => i.branchId === b.id);
     return {
       ...base('branch', b.id, b.id),
       ...evaluate(shared.filter((o) => o.branchId === b.id), own, ctx),
+      rated: true,
+      parts: null,
       criticalAlerts: alerts(own),
       sharedTasksPerformed: null,
       responsibilityPeriods: responsibility((p) => p.branchId === b.id && inPeriod(p)),
@@ -507,14 +597,20 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
   const personResults = input.employees.map((e): KpiV2Result => {
     const scope: KpiScope = isLeaderRole(e.role) ? 'leader' : 'employee';
     const own = issues.filter((i) => i.assigneeEmployeeId === e.id);
+    const personal = evaluate(
+      occurrences.filter((o) => o.scope !== 'branch' && o.responsibleEmployeeId === e.id),
+      own,
+      ctx
+    );
     const performed = shared.filter((o) => o.performedByEmployeeId === e.id && o.submittedAt);
     return {
       ...base(scope, e.id, e.branchId),
-      ...evaluate(
-        occurrences.filter((o) => o.scope !== 'branch' && o.responsibleEmployeeId === e.id),
-        own,
-        ctx
-      ),
+      ...personal,
+      ...(scope === 'leader'
+        ? { rated: true, parts: null }
+        : input.fullTime.has(e.id)
+          ? { rated: true, ...combineEmployee(personal, branchOnShift(e.id)) }
+          : { rated: false, parts: null, score: null, preliminaryScore: null, reasonCode: 'NO_TASKS' as const }),
       criticalAlerts: alerts(own),
       sharedTasksPerformed: {
         completed: performed.length,

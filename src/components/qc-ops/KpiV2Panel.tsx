@@ -28,6 +28,9 @@ const TEXT = {
       HRM_NOT_LINKED: 'أولية، الدوام غير مربوط بعد',
     },
     noTasksBranch: 'لا مهام مطلوبة',
+    notRated: 'بدون تقييم شخصي، عمله محسوب على الفرع',
+    parts: { personal: 'مهامه الشخصية', branchOnShift: 'الفرع وقت شفته' },
+    partsSelf: { personal: 'مهامي الشخصية', branchOnShift: 'الفرع وقت شفتي' },
     components: {
       on_time_execution: 'التنفيذ بالموعد',
       approved_quality: 'جودة الفحوصات المراجَعة',
@@ -77,6 +80,9 @@ const TEXT = {
       HRM_NOT_LINKED: 'Preliminary, attendance not linked yet',
     },
     noTasksBranch: 'No required tasks',
+    notRated: 'No personal score, work counts on the branch',
+    parts: { personal: 'Own tasks', branchOnShift: 'Branch during their shifts' },
+    partsSelf: { personal: 'My tasks', branchOnShift: 'Branch during my shifts' },
     components: {
       on_time_execution: 'Done on time',
       approved_quality: 'Quality of reviewed checks',
@@ -247,8 +253,10 @@ function ResultCard({ row, self, startOpen }: { row: Row; self: boolean; startOp
   const t = TEXT[locale];
   const [open, setOpen] = useState(startOpen);
   const shown = row.score ?? row.preliminaryScore;
-  const reason: string =
-    row.reasonCode === 'NO_TASKS' && row.scope === 'branch'
+  const parts = row.parts;
+  const reason: string = !row.rated
+    ? t.notRated
+    : row.reasonCode === 'NO_TASKS' && row.scope === 'branch'
       ? t.noTasksBranch
       : t.reasons[row.reasonCode as KpiReasonCode];
   const alerts = row.criticalAlerts;
@@ -289,7 +297,22 @@ function ResultCard({ row, self, startOpen }: { row: Row; self: boolean; startOp
       ) : null}
       {open ? (
         <div className="space-y-4 px-4 pb-4 text-sm">
-          {hasTasks ? (
+          {parts ? (
+            <ul className="space-y-2">
+              {(['personal', 'branchOnShift'] as const).map((k) => (
+                <li key={k} className="flex items-baseline justify-between gap-3">
+                  <span className="font-semibold">
+                    {(self ? t.partsSelf : t.parts)[k]}{' '}
+                    <span className="font-normal text-app-muted">({parts[k].weight}%)</span>
+                  </span>
+                  <span className="font-bold tabular-nums">
+                    {(parts[k].score ?? parts[k].preliminaryScore)?.toFixed(0) ?? '—'}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {hasTasks && row.rated ? (
             <>
               <ul className="space-y-2">
                 {row.components.map((c) => (
