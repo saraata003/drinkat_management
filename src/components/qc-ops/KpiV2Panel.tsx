@@ -490,7 +490,7 @@ function EmployeeSettings() {
                     />
                   </div>
                   {p.leader ? null : (
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-3">
                       <Choice
                         label={t.station}
                         value={p.station}
