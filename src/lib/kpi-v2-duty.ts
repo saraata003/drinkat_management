@@ -14,6 +14,8 @@ export type DutyDay = {
   jobGroup?: string;
   shiftStartAt?: Date;
   shiftEndAt?: Date;
+  /** The HRM's own id of this published shift. */
+  shiftId?: string;
 };
 
 export type BranchDay = { branchId: string; day: string; open: boolean };
@@ -45,34 +47,21 @@ export function emptyDuty(state: DutySnapshot['state']): DutySnapshot {
 }
 
 export const STATIONS = ['barista', 'kitchen'] as const;
-/** The three daily photo windows, Asia/Amman. The night one ends the next morning. */
-export const SHIFTS = { morning: [8, 14], midday: [14, 20], night: [20, 32] } as const;
-export type ShiftKey = keyof typeof SHIFTS;
-export type DutyAssignment = { employeeId: string; station: string | null; shift: string | null };
+export type StationKey = (typeof STATIONS)[number];
+export type ShiftName = 'morning' | 'evening';
 
-/**
- * Duty as it counts for handing out named tasks: the station chosen here replaces the HRM's, and a chosen
- * shift keeps only the published hours inside it. It narrows a published shift and never adds one, so
- * leave and days off still hold. Scoring reads the untouched duty.
- */
-export function applyAssignments(duty: DutySnapshot, assignments: DutyAssignment[]): DutySnapshot {
-  const byId = new Map(assignments.map((a) => [a.employeeId, a]));
+/** A published shift by when it starts, Asia/Amman: 5:00-13:59 is morning, the rest evening. */
+export function shiftOf(d: DutyDay): ShiftName {
+  const hour = d.shiftStartAt ? new Date(d.shiftStartAt.getTime() + 3 * 3_600_000).getUTCHours() : 8;
+  return hour >= 5 && hour < 14 ? 'morning' : 'evening';
+}
+
+/** The station known here replaces the HRM's. Leave, days off and hours are never changed. */
+export function withStations(duty: DutySnapshot, stations: Map<string, string>): DutySnapshot {
+  if (!stations.size) return duty;
   return {
     ...duty,
-    employeeDays: duty.employeeDays.flatMap((d) => {
-      const a = byId.get(d.employeeId);
-      if (!a || d.status !== 'working') return [d];
-      const next = a.station ? { ...d, jobGroup: a.station } : d;
-      const hours = SHIFTS[a.shift as ShiftKey];
-      if (!hours || !d.shiftStartAt || !d.shiftEndAt) return [next];
-      const midnight = new Date(`${d.day}T00:00:00+03:00`).getTime();
-      // The day before too: a shift that starts after midnight falls in the night that began the evening before.
-      return [-24, 0].flatMap((shiftBy) => {
-        const from = Math.max(d.shiftStartAt!.getTime(), midnight + (hours[0] + shiftBy) * 3_600_000);
-        const to = Math.min(d.shiftEndAt!.getTime(), midnight + (hours[1] + shiftBy) * 3_600_000);
-        return to > from ? [{ ...next, shiftStartAt: new Date(from), shiftEndAt: new Date(to) }] : [];
-      });
-    }),
+    employeeDays: duty.employeeDays.map((d) => ({ ...d, jobGroup: stations.get(d.employeeId) ?? d.jobGroup })),
   };
 }
 

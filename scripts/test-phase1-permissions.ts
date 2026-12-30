@@ -62,6 +62,7 @@ const AUTH_PRIMITIVES = [
   'requireHrKpiReviewer',
   'requireHrStaffAdmin',
   'requireKpiRosterViewer',
+  'requireKpiV2Access',
   'requirePhotoOpsAdmin',
   'requirePhotoQcReviewer',
   'requirePhotoArchiveViewer',

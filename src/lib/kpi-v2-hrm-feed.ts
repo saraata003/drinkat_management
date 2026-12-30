@@ -5,7 +5,8 @@ import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
 
 export const LEGACY_FORMULA_VERSION = 'legacy-v1';
 
-type Rated = Pick<KpiV2Evaluation, 'score' | 'preliminaryScore' | 'reasonCode' | 'counts' | 'evidenceCoverage'>;
+type Rated = Pick<KpiV2Evaluation, 'score' | 'preliminaryScore' | 'reasonCode' | 'counts' | 'evidenceCoverage'> &
+  Partial<Pick<KpiV2Evaluation, 'gaps'>>;
 
 /** published: final `score`. provisional: only `preliminaryScore`, keep out of averages. */
 export const scoreStatusOf = (r: Pick<Rated, 'score' | 'preliminaryScore'>) =>
@@ -22,6 +23,7 @@ function quality(r: Rated) {
     score: r.score,
     status: scoreStatusOf(r),
     reasonCode: r.reasonCode,
+    insufficientData: r.gaps ?? [],
     preliminaryScore: r.preliminaryScore,
     evidenceCoverage: coveragePercent(r.evidenceCoverage),
     required: r.counts.required,
@@ -77,7 +79,7 @@ export function buildHrKpiV2Feed(input: {
     timeZone: 'Asia/Amman',
     employmentDecisionUse: false,
     employees: input.results
-      .filter((r) => r.scope !== 'branch')
+      .filter((r) => r.scope === 'employee' || r.scope === 'leader')
       .map((r) => {
         const e = person.get(r.subjectId);
         const branch = branchResult.get(r.branchId);
@@ -95,18 +97,21 @@ export function buildHrKpiV2Feed(input: {
           preliminaryScore: r.preliminaryScore,
           evidenceCoverage: coveragePercent(r.evidenceCoverage),
           reasonCode: r.reasonCode,
+          insufficientData: r.gaps,
           formulaVersion: r.formulaVersion,
           dataThrough: r.dataThrough,
           components: r.components,
           rated: r.rated,
           weights: r.parts ? Object.fromEntries(r.parts.map((p) => [p.key, p.weight])) : null,
           quality: {
-            personal: r.scope === 'employee' ? quality(partOf(r, 'personal') ?? r) : null,
-            branchOnShift: partQuality(r, 'branchOnShift'),
+            individual: partQuality(r, 'individual'),
+            personal: r.scope === 'employee' ? quality(partOf(r, 'ownTasks') ?? r) : null,
+            station: partQuality(r, 'stationQuality'),
             branch: branch ? quality(branch) : null,
-            leader: r.scope === 'leader' ? quality(partOf(r, 'admin') ?? r) : null,
+            leader: r.scope === 'leader' ? quality(r) : null,
             branchQuality: partQuality(r, 'branchQuality'),
             teamFollowUp: partQuality(r, 'teamFollowUp'),
+            correctiveActions: partQuality(r, 'correctiveActions'),
           },
           comparison: {
             legacy: { score: input.legacy.get(r.subjectId) ?? null, formulaVersion: LEGACY_FORMULA_VERSION },

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PrismaClient } from '@prisma/client';
-import { applyAssignments, emptyDuty, type DutyDay, type DutySnapshot } from '../src/lib/kpi-v2-duty';
+import { emptyDuty, shiftOf, withStations, type DutyDay, type DutySnapshot } from '../src/lib/kpi-v2-duty';
 import {
   classifyTaskScope,
   computeKpiV2,
@@ -25,8 +25,11 @@ import {
   loadPhotoOccurrences,
   resolveKpiSwitch,
   parseKpiV2Period,
-  saveKpiV2Result,
+  isTestAccount,
+  knownStations,
+  saveKpiV2Results,
 } from '../src/lib/kpi-v2-data';
+import { assignByResponsibility, type Responsibility } from '../src/lib/kpi-v2-responsibility';
 
 const at = (day: string, hm: string) => new Date(`${day}T${hm}:00+03:00`);
 const dayOf = (n: number) => `2027-01-${String(n).padStart(2, '0')}`;
@@ -172,15 +175,16 @@ const issue = (n: number, extra: Partial<KpiV2Issue> = {}): KpiV2Issue => ({
   assert.equal(closed.branch.score, 100, 'holiday closure is not a miss');
 }
 
-// 5. Late QC review changes the result; until then it is waiting, not final
+// 5. A late QC review never lowers the score while it is waiting
 {
   const occurrences = DAYS.map((d, i) => task(d, done(d, i < 30 ? 'approved' : 'pending')));
   const waiting = run({ occurrences }).branch;
-  assert.equal(waiting.reasonCode, 'AWAITING_REVIEW');
-  assert.equal(waiting.score, null);
+  assert.deepEqual([waiting.reasonCode, waiting.score, waiting.counts.pendingQc], ['OK', 100, 1]);
+  const noneReviewed = run({ occurrences: DAYS.map((d) => task(d, done(d, 'pending'))) }).branch;
+  assert.equal(noneReviewed.score, 100, 'nothing reviewed: quality is left out, not zero');
   const reviewed = run({ occurrences: DAYS.map((d, i) => task(d, done(d, i < 30 ? 'approved' : 'rejected'))) }).branch;
   assert.equal(reviewed.reasonCode, 'OK');
-  assert.ok(reviewed.score! < waiting.preliminaryScore!);
+  assert.ok(reviewed.score! < waiting.score!);
 }
 
 // 6. A real zero, no tasks, incomplete, outage and not linked are all distinguishable
@@ -226,7 +230,7 @@ const issue = (n: number, extra: Partial<KpiV2Issue> = {}): KpiV2Issue => ({
   assert.equal(get('e1').counts.required, 27);
   assert.equal(get('e1').counts.missed, 1);
   assert.equal(get('e2').counts.required, 0, 'colleagues are not affected');
-  assert.equal(branch.counts.required, 0, 'an owned task is not also a branch task');
+  assert.equal(branch.counts.required, 27, 'a personal task counts once on the branch');
   assert.deepEqual(
     taskEvidence(input).slice(0, 5).map((t) => t.excludedBecause),
     ['ON_LEAVE', 'HOLIDAY', 'NOT_SCHEDULED', 'OUTSIDE_SHIFT', null]
@@ -265,7 +269,7 @@ const issue = (n: number, extra: Partial<KpiV2Issue> = {}): KpiV2Issue => ({
   assert.equal(distributeEmployeeTasks(shots, emptyDuty('not_linked')).size, 0);
   const { get, branch } = run({ occurrences: shots, owners, duty });
   assert.equal(get('e1').counts.missed, 2);
-  assert.equal(branch.counts.required, 0);
+  assert.equal(branch.counts.required, 4, 'once each on the branch');
   assert.equal(run({ occurrences: shots, duty }).branch.counts.missed, 4, 'no stored owner: stays with the branch');
 }
 
@@ -293,7 +297,7 @@ const issue = (n: number, extra: Partial<KpiV2Issue> = {}): KpiV2Issue => ({
     occurrences: [...DAYS.slice(0, 15).map((d) => own(d, 'A')), ...DAYS.slice(15).map((d) => own(d, 'B'))],
     duty: linked({ employeeDays: DAYS.map((d, i) => works('e1', d, { branchId: i < 15 ? 'A' : 'B' })) }),
   });
-  assert.equal(piece(moved.get('e1'), 'personal').score, 100);
+  assert.equal(piece(moved.get('e1'), 'ownTasks').score, 100);
   assert.equal(moved.get('e1').counts.required, 31, 'one result across both branches');
 }
 
@@ -330,48 +334,80 @@ assert.equal(run({ occurrences: [task(dayOf(1), done(dayOf(1))), task(dayOf(1))]
 // 12. Before 2027 is archive
 assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '2026-12-31' }).branch.track, 'archive');
 
-// 12b. Full-time staff: 60% own tasks, 40% the branch while they were on shift
+// 12b. Full-time staff: 40% HR notes, 30% own tasks, 30% their station while they were on shift
 {
+  const barista = { jobGroup: 'barista' };
   const own = DAYS.slice(0, 20).map((d, i) =>
-    task(d, { taskOccurrenceId: `shot:${d}`, typeCode: 'espresso_shot_weight', ...(i < 16 ? done(d) : {}) })
+    task(d, { taskOccurrenceId: `shot:${d}`, ...barista, ...(i < 16 ? done(d) : {}) })
   );
-  // e1 works the first 20 days. The branch does well then and misses everything after.
-  const shared = DAYS.map((d, i) => task(d, i < 20 ? done(d, 'approved', 'e2') : {}));
-  const duty = linked({ employeeDays: DAYS.map((d, i) => works('e1', d, i < 20 ? {} : { status: 'not_scheduled' })) });
+  const shared = DAYS.map((d, i) => task(d, { ...barista, ...done(d, i < 20 ? 'approved' : 'rejected', 'e2') }));
+  const kitchen = DAYS.map((d) => task(d, { taskOccurrenceId: `grill:${d}`, jobGroup: 'kitchen', ...done(d, 'rejected', 'e2') }));
+  const duty = linked({
+    employeeDays: DAYS.map((d, i) => works('e1', d, { ...barista, ...(i < 20 ? {} : { status: 'not_scheduled' }) })),
+  });
   const owners = new Map(own.map((o) => [o.taskOccurrenceId, 'e1']));
-  const input = { occurrences: [...own, ...shared], owners, duty };
+  const notes = new Map([['e1', [9, 8, 10]]]);
+  const input = { occurrences: [...own, ...shared, ...kitchen], owners, duty, notes };
   const e1 = run(input).get('e1');
-  assert.equal(piece(e1, 'personal').score, 87.5, '(80*50 + 100*30) / 80');
-  assert.equal(piece(e1, 'branchOnShift').score, 100, 'days off do not count against them');
-  assert.equal(piece(e1, 'branchOnShift').counts.required, 20);
-  assert.equal(e1.score, 92.5, '87.5 * 60% + 100 * 40%');
-  assert.equal(e1.counts.required, 20, 'counts are the personal part');
+  assert.deepEqual(e1.parts!.map((p) => [p.key, p.weight, p.score]), [
+    ['individual', 40, 90],
+    ['ownTasks', 30, 80],
+    ['stationQuality', 30, 100],
+  ]);
+  assert.equal(e1.score, 90, 'days off and the other station do not count against them');
+  assert.equal(e1.counts.required, 20, 'counts are their own tasks');
   assert.equal(e1.sharedTasksPerformed!.completed, 0, 'e1 sent no shared photo and loses nothing for it');
 
   // Not on the list: work is recorded, no score
   const partTime = run({ ...input, kpi: new Map([['e1', 'on'], ['e2', 'off']]) }).get('e2');
   assert.deepEqual([partTime.rated, partTime.score, partTime.preliminaryScore], [false, null, null]);
-  assert.equal(partTime.sharedTasksPerformed!.completed, 20);
+  assert.equal(partTime.sharedTasksPerformed!.completed, 62);
 
   // A colleague did the named task first: it counts on the branch, not for or against the owner
   const covered = own.map((o, i) => (i < 5 ? { ...o, performedByEmployeeId: 'e2' } : o));
   const r = run({ ...input, occurrences: [...covered, ...shared] });
   assert.equal(r.get('e1').counts.required, 15);
-  assert.equal(r.branch.counts.required, 36);
+  assert.equal(r.branch.counts.required, 51);
 
-  // One part missing: no number at all
-  const onlyBranch = run({ occurrences: shared, duty }).get('e1');
-  assert.deepEqual([onlyBranch.score, onlyBranch.preliminaryScore, onlyBranch.reasonCode], [null, null, 'INCOMPLETE']);
+  // Too few tasks, too few notes, no shift: no final number, and the reason is named
+  const gapsOf = (extra: Partial<KpiV2Input>) => run({ ...input, ...extra }).get('e1');
+  const few = gapsOf({ occurrences: [...own.slice(0, 3), ...shared] });
+  assert.deepEqual([few.score, few.gaps], [null, ['FEW_TASKS']], 'three perfect tasks are not a high score');
+  assert.deepEqual(gapsOf({ notes: new Map([['e1', [10, 10]]]) }).gaps, ['FEW_HR_NOTES']);
+  const noShift = gapsOf({ duty: linked() });
+  assert.deepEqual([noShift.score, noShift.preliminaryScore, noShift.gaps[0]], [null, null, 'NO_PUBLISHED_SHIFT']);
+  assert.ok(gapsOf({ duty: linked({ employeeDays: DAYS.map((d) => works('e1', d)) }) }).gaps.includes('STATION_UNKNOWN'));
+  const waiting = gapsOf({ occurrences: [...own, ...shared].map((o) => (o.submittedAt ? { ...o, review: 'pending' as const, quality: null } : o)) });
+  assert.deepEqual([waiting.reasonCode, waiting.gaps], ['AWAITING_REVIEW', ['AWAITING_REVIEW']]);
+
+  // Violations: only of their station and shift, or proved to be theirs
+  const stationIssues = (extra: Partial<KpiV2Issue>) =>
+    part(piece(run({ ...input, issues: [1, 2, 3].map((n) => issue(n, { resolvedAt: null, station: 'barista', ...extra })) }).get('e1'), 'stationQuality'), 'issue_resolution');
+  assert.equal(stationIssues({}).score, 0);
+  assert.equal(stationIssues({ station: 'kitchen' }).score, null, 'another station');
+  assert.equal(stationIssues({ station: null }).score, null, 'station unknown: stays on the branch');
+  assert.equal(stationIssues({ branchId: 'B' }).score, null, 'another branch');
+  assert.equal(stationIssues({ assigneeEmployeeId: 'e2', proven: true }).score, null, 'proved to be a colleague');
+  assert.equal(stationIssues({ assigneeEmployeeId: 'e1', proven: true, station: null }).score, 0);
+  const evening = [1, 2, 3].map((n) => issue(n, { resolvedAt: null, station: 'barista', createdAt: at(dayOf(n), '20:00') }));
+  assert.equal(run({ ...input, issues: evening }).get('e1').score, 90, 'an evening violation never reaches the morning shift');
+  const levels = run({ ...input, issues: evening });
+  const area = (id: string) => levels.results.find((x) => x.subjectId === id)!;
+  assert.equal(part(area('A:morning'), 'issue_resolution').score, null);
+  assert.equal(part(area('A:evening'), 'issue_resolution').score, 0);
+  assert.equal(part(area('A:barista'), 'issue_resolution').score, 0);
+  assert.equal(part(area('company'), 'issue_resolution').score, 0);
+  assert.equal(area('company').counts.required, levels.branch.counts.required);
+  assert.equal(area('A:barista').counts.required + area('A:kitchen').counts.required, levels.branch.counts.required);
+
+  // The owner on leave: not theirs, and still needed by the branch
+  const away = run({ ...input, occurrences: own, duty: linked({ employeeDays: DAYS.map((d) => works('e1', d, { status: 'leave' })) }) });
+  assert.deepEqual([away.get('e1').counts.excluded, away.branch.counts.required], [20, 20]);
 
   // Named tasks go to full-time staff only
+  const shots = own.map((o) => ({ ...o, typeCode: 'espresso_shot_weight' }));
   const both = linked({ employeeDays: DAYS.flatMap((d) => [works('e1', d), works('e2', d)]) });
-  assert.deepEqual(new Set(distributeEmployeeTasks(own, both, { kpi: new Map([['e2', 'on']]) }).values()), new Set(['e2']));
-
-  // An issue assigned to them is judged once, in the personal part
-  const mine = [1, 2, 3].map((n) => issue(n, { assigneeEmployeeId: 'e1' }));
-  const withIssues = run({ ...input, issues: mine }).get('e1');
-  assert.equal(piece(withIssues, 'personal').evidenceCoverage.formulaWeight, 1);
-  assert.equal(piece(withIssues, 'branchOnShift').evidenceCoverage.formulaWeight, 0.8);
+  assert.deepEqual(new Set(distributeEmployeeTasks(shots, both, { kpi: new Map([['e2', 'on']]) }).values()), new Set(['e2']));
 
   // The switch: the owner's choice, then the HRM, else unknown. Unknown is not a zero and gets no tasks.
   const staff = ['full', 'part', 'temp', 'gone', 'chosenOn', 'chosenOff'].map((id) => ({ id, role: 'staff' }));
@@ -414,19 +450,47 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   const cook = distributeEmployeeTasks(jobs, linked({ employeeDays: DAYS.map((d) => works('e1', d, { jobGroup: 'kitchen' })) }));
   assert.equal(cook.size, 0, 'no barista on shift: the task stays with the branch');
 
-  // The station and shift chosen here narrow the published shift, and never add one.
-  const place = (station: string | null, shift: string | null, day = works('e1', '2027-01-05', { jobGroup: 'kitchen' })) =>
-    applyAssignments(linked({ employeeDays: [day] }), [{ employeeId: 'e1', station, shift }]).employeeDays;
-  const long = { shiftStartAt: at('2027-01-05', '10:00'), shiftEndAt: at('2027-01-05', '22:00') };
-  const hoursOf = (shift: string) =>
-    place(null, shift, works('e1', '2027-01-05', long)).map((d) => (d.shiftEndAt!.getTime() - d.shiftStartAt!.getTime()) / 3_600_000);
-  assert.equal(place('barista', null)[0].jobGroup, 'barista', 'the choice here wins');
-  assert.equal(place(null, null)[0].jobGroup, 'kitchen', 'no choice: the HRM decides');
-  assert.deepEqual([hoursOf('morning'), hoursOf('midday'), hoursOf('night')], [[4], [6], [2]]);
-  const late = works('e1', '2027-01-05', { shiftStartAt: at('2027-01-05', '01:00'), shiftEndAt: at('2027-01-05', '06:00') });
-  assert.equal(place(null, 'night', late).length, 1, 'after midnight belongs to the night before');
-  assert.equal(place(null, 'midday', late).length, 0);
-  assert.equal(place('barista', 'morning', { employeeId: 'e1', day: '2027-01-05', status: 'leave' })[0].status, 'leave');
+  // Stations: chosen by hand, else the only one on the responsibilities page, else the HRM's
+  const rule = (station: string, primaryEmployeeId: string, substituteEmployeeId: string | null = null, shift = 'all'): Responsibility => ({
+    branchId: 'A', station, shift, primaryEmployeeId, substituteEmployeeId,
+  });
+  assert.deepEqual(
+    Object.fromEntries(
+      knownStations([{ employeeId: 'e2', station: 'kitchen' }], [rule('barista', 'e1'), rule('barista', 'e2'), rule('barista', 'x'), rule('kitchen', 'x')])
+    ),
+    { e1: 'barista', e2: 'kitchen' }
+  );
+  const placed = withStations(linked({ employeeDays: [works('e1', dayOf(1), { jobGroup: 'kitchen' }), works('e2', dayOf(1), { jobGroup: 'kitchen' })] }), new Map([['e1', 'barista']]));
+  assert.deepEqual(placed.employeeDays.map((d) => d.jobGroup), ['barista', 'kitchen']);
+  const startsAt = (hm: string) => shiftOf(works('e1', dayOf(1), { shiftStartAt: at(dayOf(1), hm) }));
+  assert.deepEqual(['05:00', '13:59', '14:00', '01:00'].map(startsAt), ['morning', 'morning', 'evening', 'evening']);
+  assert.deepEqual(
+    [{ name: 'test' }, { name: 'Test 2' }, { name: 'Testa' }, { name: 'Sami', email: 'test1@x.y' }, { name: 'Sami', email: 'testa@x.y' }].map((e) => isTestAccount(e)),
+    [true, true, false, true, false]
+  );
+  assert.equal(isTestAccount({ name: 'test' }, false), false, 'the choice here wins');
+
+  // Responsibility: the primary on duty, else the substitute, else the branch
+  const bar = { typeCode: 'floor_cleaning', jobGroup: 'barista' };
+  const give = (days: DutyDay[], rules: Responsibility[], o = task(dayOf(5), bar), who = ['e1', 'e2']) => {
+    const a = assignByResponsibility([o], linked({ employeeDays: days }), rules, new Map([[o.taskOccurrenceId, new Set(who)]])).get(o.taskOccurrenceId);
+    return a ? [a.employeeId, a.transfer?.reason ?? null] : null;
+  };
+  const rules = [rule('barista', 'e1', 'e2')];
+  const e2Works = works('e2', dayOf(5));
+  assert.deepEqual(give([works('e1', dayOf(5)), e2Works], rules), ['e1', null]);
+  assert.deepEqual(give([works('e1', dayOf(5), { status: 'leave' }), e2Works], rules), ['e2', 'ON_LEAVE']);
+  assert.deepEqual(give([works('e1', dayOf(5), { status: 'holiday' }), e2Works], rules), ['e2', 'HOLIDAY']);
+  assert.deepEqual(give([e2Works], rules), ['e2', 'NOT_SCHEDULED']);
+  assert.deepEqual(give([works('e1', dayOf(5), { shiftStartAt: at(dayOf(5), '15:00'), shiftEndAt: at(dayOf(5), '23:00') }), e2Works], rules), ['e2', 'OUTSIDE_SHIFT']);
+  assert.deepEqual(give([works('e1', dayOf(5)), e2Works], rules, undefined, ['e2']), ['e2', 'PHOTO_OFF']);
+  assert.equal(give([works('e1', dayOf(5), { status: 'leave' })], rules), null, 'nobody on duty: the branch');
+  assert.equal(give([works('e1', dayOf(5), { branchId: 'B' })], rules), null, 'on duty in another branch');
+  const split = [rule('barista', 'e1', null, 'morning'), rule('barista', 'e2', null, 'evening')];
+  const night = works('e2', dayOf(5), { shiftStartAt: at(dayOf(5), '16:00'), shiftEndAt: at(dayOf(6), '02:00') });
+  const midnight = task(dayOf(6), { ...bar, windowStartAt: at(dayOf(6), '00:00'), dueAt: at(dayOf(6), '02:00') });
+  assert.deepEqual(give([works('e1', dayOf(5)), night], split), ['e1', null]);
+  assert.deepEqual(give([works('e1', dayOf(5)), night], split, midnight), ['e2', null], 'after midnight is still the evening shift');
   assert.deepEqual(
     [
       stationOf('barista', 'kitchenSpecialist'),
@@ -439,12 +503,9 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   );
 }
 
-// 12d. Leaders: 50% branch, 30% own administrative tasks, 20% team follow-up, on their own dates only
+// 12d. Leaders: 50% branch quality, 30% sharing out and follow-up, 20% violations, on their own dates only
 {
   const shared = DAYS.map((d, i) => task(d, i < 20 ? done(d) : {}));
-  const admin = DAYS.slice(0, 10).map((d) =>
-    task(d, { taskOccurrenceId: `admin:${d}`, scope: 'leader', responsibleEmployeeId: 'm1', typeCode: 'inspection_qc', ...done(d, 'approved', 'm1') })
-  );
   const team = DAYS.slice(0, 20).map((d, i) =>
     task(d, { taskOccurrenceId: `shot:${d}`, typeCode: 'espresso_shot_weight', ...(i < 10 ? done(d) : {}) })
   );
@@ -452,20 +513,20 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
     employeeDays: DAYS.flatMap((d) => [works('e1', d), works('m1', d)]),
     responsibilityPeriods: [{ employeeId: 'm1', branchId: 'A', from: dayOf(1), to: dayOf(20) }],
   });
-  const base = { occurrences: [...shared, ...admin, ...team], owners: new Map(team.map((o) => [o.taskOccurrenceId, 'e1'])), duty };
+  const base = { occurrences: [...shared, ...team], owners: new Map(team.map((o) => [o.taskOccurrenceId, 'e1'])), duty };
   const m1 = run(base).get('m1');
-  assert.deepEqual(m1.parts!.map((p) => [p.key, p.weight, p.score]), [
-    ['branchQuality', 50, 100],
-    ['admin', 30, 100],
-    ['teamFollowUp', 20, 68.8],
+  assert.deepEqual(m1.parts!.map((p) => [p.key, p.weight, p.score, p.counted]), [
+    ['branchQuality', 50, 100, true],
+    ['teamFollowUp', 30, 62.5, true],
+    ['correctiveActions', 20, null, false],
   ]);
-  assert.equal(m1.score, 93.8, 'days after the handover are not theirs');
-  const byManager = run({ ...base, occurrences: [...shared.map((o) => (o.submittedAt ? { ...o, performedByEmployeeId: 'm1' } : o)), ...admin, ...team] });
+  assert.equal(m1.score, 85.9, '(100*50 + 62.5*30) / 80: no violations is not a shortfall');
+  const byManager = run({ ...base, occurrences: [...shared.map((o) => (o.submittedAt ? { ...o, performedByEmployeeId: 'm1' } : o)), ...team] });
   assert.equal(byManager.get('m1').score, m1.score, 'photos the manager sends change nothing');
-  assert.equal(run({ ...base, occurrences: [...shared, ...team] }).get('m1').reasonCode, 'INCOMPLETE', 'no administrative tasks: incomplete');
-  const late = [1, 2, 3].map((n) => issue(n, { assigneeEmployeeId: 'm1', resolvedAt: null }));
-  const withLate = run({ ...base, issues: late }).get('m1');
-  assert.deepEqual(withLate.parts!.map((p) => p.score), [100, 100, 55], 'open issues lower follow-up only');
+  const late = [1, 2, 3].map((n) => issue(n, { resolvedAt: null }));
+  assert.deepEqual(run({ ...base, issues: late }).get('m1').parts!.map((p) => p.score), [100, 62.5, 0], 'open violations lower their own part only');
+  const nobody = run({ ...base, duty: linked() }).get('m1');
+  assert.deepEqual([nobody.score, nobody.gaps[0]], [null, 'NO_RESPONSIBILITY_PERIOD']);
 }
 
 async function dataTests() {
@@ -492,25 +553,27 @@ async function dataTests() {
   assert.equal(loaded.find((o) => o.submittedAt)?.performedByEmployeeId, 'first');
 
   // Revisions: same content keeps the number, change adds one, an ended period keeps its history
-  type Row = { id: string; revision: number; contentHash: string; periodEnded: boolean };
-  const rows: Row[] = [];
+  type Row = { id: string; resultId: string; revision: number; contentHash: string; periodEnded: boolean };
+  let rows: Row[] = [];
   const store = {
     kpiV2Result: {
-      findFirst: async () => [...rows].sort((a, b) => b.revision - a.revision)[0] ?? null,
-      update: async ({ where, data }: { where: { id: string }; data: Partial<Row> }) =>
-        Object.assign(rows.find((r) => r.id === where.id)!, data),
-      create: async ({ data }: { data: Row }) => rows.push({ ...data, id: `r${rows.length}` }),
+      findMany: async () => [...rows].sort((a, b) => a.revision - b.revision),
+      updateMany: async () => {},
+      createMany: async ({ data }: { data: Row[] }) => data.forEach((d) => rows.push({ ...d, id: `r${d.revision}` })),
+      deleteMany: async ({ where }: { where: { id: { in: string[] } } }) => {
+        rows = rows.filter((r) => !where.id.in.includes(r.id));
+      },
     },
   } as unknown as PrismaClient;
   const occurrences = DAYS.map((d) => task(d, done(d)));
   const running = run({ occurrences, asOf: at(dayOf(12), '20:00') }).branch;
   const ended = run({ occurrences }).branch;
-  assert.equal((await saveKpiV2Result(store, running, new Date())).revision, 1);
-  assert.equal((await saveKpiV2Result(store, running, new Date())).revision, 1);
-  assert.equal((await saveKpiV2Result(store, ended, new Date())).revision, 2);
-  assert.equal(rows.length, 1);
-  assert.equal((await saveKpiV2Result(store, { ...ended, formulaVersion: 'next' }, new Date())).revision, 3);
-  assert.equal(rows.length, 2, 'a formula change after the period ended is traceable');
+  const save = (r: typeof ended) => saveKpiV2Results(store, [r], '2027-01', new Date());
+  assert.deepEqual([await save(running), await save(running)], [1, 0]);
+  await save(ended);
+  assert.deepEqual(rows.map((r) => r.revision), [2]);
+  await save({ ...ended, formulaVersion: 'next' });
+  assert.deepEqual(rows.map((r) => r.revision), [2, 3], 'a formula change after the period ended is traceable');
 }
 
 // 13. HRM duty API: made-up answer in the agreed shape
@@ -609,10 +672,10 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
     employees: [{ id: 'e1', name: 'Person 1', role: 'staff', status: 'active' }],
     legacy: new Map([['e1', 40]]),
   });
-  assert.deepEqual([feed.apiVersion, feed.revision, feed.periodStart, feed.periodEnd], [2, 10, dayOf(1), dayOf(31)]);
+  assert.deepEqual([feed.apiVersion, feed.revision, feed.periodStart, feed.periodEnd], [2, 14, dayOf(1), dayOf(31)]);
   const e1 = feed.employees.find((e) => e.employeeId === 'e1')!;
   assert.deepEqual([e1.score, e1.scoreStatus, e1.reasonCode], [null, 'not_rated', 'INCOMPLETE']);
-  assert.deepEqual([e1.comparison.legacy.score, e1.quality.leader], [40, null]);
+  assert.equal(e1.comparison.legacy.score, 40);
   assert.equal(e1.quality.branch!.score, full.branch.score);
   const branchRow = feed.branches[0];
   assert.deepEqual(
@@ -622,7 +685,7 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
   assert.equal(branchRow.quality.evidenceCoverage, 80, 'no issues: a fifth of the formula has no evidence');
   assert.deepEqual(branchRow.leaders.map((l) => l.employeeId), ['m1', 'm2']);
   assert.deepEqual(branchRow.periods.map((p) => p.quality.score), [100, 0]);
-  assert.doesNotMatch(JSON.stringify(feed), /salary|contact|phone|note/i);
+  assert.doesNotMatch(JSON.stringify(feed).replaceAll('FEW_HR_NOTES', ''), /salary|contact|phone|note/i);
 }
 
 async function hrmTests() {
@@ -675,6 +738,9 @@ async function hrmTests() {
   const shot = (n: number) =>
     task(dayOf(n), { taskOccurrenceId: `photo:A:s:${dayOf(n)}`, typeCode: 'espresso_shot_weight' });
   const stored = new Map<string, string>([[`photo:A:s:${dayOf(5)}`, 'gone']]);
+  type Moved = { taskOccurrenceId: string; fromEmployeeId: string; toEmployeeId: string | null; reason: string };
+  const moves: Moved[] = [];
+  let responsible: Responsibility[] = [];
   const db = {
     photoCheckTask: {
       findMany: async () =>
@@ -682,11 +748,13 @@ async function hrmTests() {
           ['e1', 'e2'].map((assigneeEmployeeId) => ({ scheduleId: 's', branchId: 'A', periodKey: dayOf(n), assigneeEmployeeId }))
         ),
     },
-    kpiV2EmployeeAssignment: { findMany: async () => [] },
+    kpiV2Responsibility: { findMany: async () => responsible },
+    $executeRaw: async (_sql: unknown, _asOf: Date, rows: string) =>
+      (JSON.parse(rows) as [string, string, string][]).forEach(([task, , who]) => stored.set(task, who)),
+    kpiV2TaskTransfer: { createMany: async ({ data }: { data: Moved[] }) => moves.push(...data) },
     kpiV2TaskOwner: {
-      upsert: async ({ create }: { create: { taskOccurrenceId: string; employeeId: string } }) =>
-        stored.set(create.taskOccurrenceId, create.employeeId),
-      delete: async ({ where }: { where: { taskOccurrenceId: string } }) => stored.delete(where.taskOccurrenceId),
+      deleteMany: async ({ where }: { where: { taskOccurrenceId: { in: string[] } } }) =>
+        where.taskOccurrenceId.in.forEach((id) => stored.delete(id)),
     },
   } as unknown as PrismaClient;
   const asOf = at(dayOf(5), '09:00');
@@ -702,6 +770,18 @@ async function hrmTests() {
   assert.equal(stored.get(`photo:A:s:${dayOf(6)}`), 'e2', 'leave approved before the window moves the task');
   assert.equal(await assign(linked()), 2);
   assert.equal(stored.size, 1, 'nobody on shift: back to the branch');
+  assert.deepEqual(moves.map((m) => [m.fromEmployeeId, m.toEmployeeId, m.reason]), [
+    ['e1', 'e2', 'REASSIGNED'],
+    ['e2', null, 'REASSIGNED'],
+    ['e2', null, 'REASSIGNED'],
+  ]);
+  moves.length = 0;
+  responsible = [{ branchId: 'A', station: 'barista', shift: 'all', primaryEmployeeId: 'e1', substituteEmployeeId: 'e2' }];
+  const byRole = (duty: DutySnapshot) =>
+    assignTaskOwners(db, run({ asOf, occurrences: [6, 7].map((n) => ({ ...shot(n), typeCode: 'floor_cleaning', jobGroup: 'barista' })), owners: new Map(stored), duty }).input);
+  assert.equal(await byRole(linked({ employeeDays: onLeave })), 2);
+  assert.deepEqual(moves.map((m) => [m.fromEmployeeId, m.toEmployeeId, m.reason]), [['e1', 'e2', 'ON_LEAVE'], ['e1', 'e2', 'ON_LEAVE']]);
+  assert.equal(await byRole(linked({ employeeDays: both })), 2, 'back from leave before the window: theirs again');
 }
 
 // 16. An HRM outage keeps the stored result
@@ -719,10 +799,12 @@ async function outageTest() {
     kpiV2TaskOwner: none,
     kpiV2EmployeeSetting: none,
     kpiV2EmployeeAssignment: none,
+    kpiV2Responsibility: none,
+    hrNote: none,
     kpiV2Result: {
-      findMany: async () => [{ resultId: 'branch:A:2027-01' }],
-      findFirst: async () => null,
-      create: async ({ data }: { data: { resultId: string } }) => saved.push(data.resultId),
+      findMany: async ({ select }: { select: object }) =>
+        'contentHash' in select ? [] : [{ resultId: 'branch:A:2027-01' }, { resultId: 'company:company:2027-01' }],
+      createMany: async ({ data }: { data: { resultId: string }[] }) => saved.push(...data.map((d) => d.resultId)),
     },
   } as unknown as PrismaClient;
   await computeAndStoreKpiV2(db, '2027-01', { duty: emptyDuty('unavailable') });

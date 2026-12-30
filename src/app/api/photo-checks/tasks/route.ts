@@ -5,6 +5,8 @@ import { employeePhotoRequired, receivesPhotoSubmitReminders } from '@/lib/photo
 import { generatePhotoTasksForEmployee } from '@/lib/photo-generate';
 import { assignApprovedPhotoTypes } from '@/lib/photo-ops-program';
 import { photoDaysOfWeekForBranch } from '@/lib/photo-official-windows';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-enabled';
+import { loadResponsiblePeople, responsibilityKey, withoutOthersTasks } from '@/lib/kpi-v2-responsibility';
 import { photoPeriodKey, photoWindowInstants, shiftPhotoPeriodKey } from '@/lib/photo-time';
 import { listUpcomingPhotoWindows, nextPhotoWave } from '@/lib/photo-upcoming';
 import {
@@ -93,7 +95,8 @@ export const GET = withApiErrors(async function GET(req: Request) {
       periodKey: yesterdayKey,
     }),
   ]);
-  const [items, assignments, schedules] = await Promise.all([
+  const v2 = isKpiV2Enabled();
+  const [allItems, assignments, schedules, responsible] = await Promise.all([
     prisma.photoCheckTask.findMany({
       where: {
         assigneeEmployeeId: emp.id,
@@ -134,10 +137,13 @@ export const GET = withApiErrors(async function GET(req: Request) {
         slotLabelAr: true,
         startTime: true,
         dueTime: true,
-        type: { select: { id: true, ...typeSelect } },
+        type: { select: { id: true, groupKey: true, ...typeSelect } },
       },
     }),
+    v2 ? loadResponsiblePeople(prisma) : new Map<string, Set<string>>(),
   ]);
+  // One task, one person: what belongs to a colleague is not on this list.
+  const items = v2 ? await withoutOthersTasks(prisma, allItems) : allItems;
 
   const assigned = new Set(assignments.map((a) => a.typeId));
   const relevant = schedules
@@ -145,6 +151,8 @@ export const GET = withApiErrors(async function GET(req: Request) {
       if (s.employeeId && s.employeeId !== emp.id) return false;
       if (s.branchId && s.branchId !== emp.branchId) return false;
       if (s.role && s.role !== emp.role) return false;
+      const only = responsible.get(responsibilityKey(emp.branchId, s.type.groupKey));
+      if (only && !only.has(emp.id)) return false;
       return assigned.has(s.typeId);
     })
     .map((s) => ({
@@ -153,7 +161,7 @@ export const GET = withApiErrors(async function GET(req: Request) {
     }));
 
   const have = new Set([
-    ...items.map((t) => `${t.scheduleId}:${t.periodKey}`),
+    ...allItems.map((t) => `${t.scheduleId}:${t.periodKey}`),
     ...claimedToday.claimedScheduleIds.map((id) => `${id}:${periodKey}`),
     ...claimedYesterday.claimedScheduleIds.map((id) => `${id}:${yesterdayKey}`),
   ]);

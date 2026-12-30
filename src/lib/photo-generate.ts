@@ -9,6 +9,8 @@ import {
 } from '@/lib/photo-time';
 import { BRANCH_PHOTO_CLAIMED, listClaimedPhotoWindows, photoBranchWindowKey } from '@/lib/photo-branch-claim';
 import { photoDaysOfWeekForBranch } from '@/lib/photo-official-windows';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-enabled';
+import { loadResponsiblePeople, responsibilityKey } from '@/lib/kpi-v2-responsibility';
 
 /** D1 createMany bound-parameter ceiling — keep batches small. */
 export const PHOTO_TASK_CREATE_BATCH = 12;
@@ -93,7 +95,7 @@ export async function generatePhotoCheckTasksForDay(
         slotKey: true,
         startTime: true,
         dueTime: true,
-        type: { select: { code: true } },
+        type: { select: { code: true, groupKey: true } },
       },
     }),
     prisma.employee.findMany({
@@ -110,6 +112,8 @@ export async function generatePhotoCheckTasksForDay(
     }),
   ]);
 
+  // Where a station has somebody responsible, only they and their substitute are sent its tasks.
+  const responsible = isKpiV2Enabled() ? await loadResponsiblePeople(prisma) : new Map<string, Set<string>>();
   const empIds = employees.map((e) => e.id);
   const assignments = empIds.length
     ? await prisma.photoCheckEmployeeType.findMany({
@@ -193,6 +197,8 @@ export async function generatePhotoCheckTasksForDay(
         if (schedule.branchId && schedule.branchId !== emp.branchId) continue;
         if (schedule.role && schedule.role !== emp.role) continue;
         if (!assigned.has(`${emp.id}:${schedule.typeId}`)) continue;
+        const only = responsible.get(responsibilityKey(emp.branchId, schedule.type.groupKey));
+        if (only && !only.has(emp.id)) continue;
         if (claimed.has(photoBranchWindowKey(emp.branchId, schedule.id))) {
           skipped += 1;
           continue;

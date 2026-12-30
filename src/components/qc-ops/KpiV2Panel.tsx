@@ -1,183 +1,276 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLanguage } from '@/contexts/LanguageContext';
-import type { KpiReasonCode, KpiScope, KpiV2ComponentKey } from '@/lib/kpi-v2-engine';
+import { EmployeeSettings } from '@/components/qc-ops/KpiV2Settings';
+import type { KpiGap, KpiReasonCode, KpiScope } from '@/lib/kpi-v2-engine';
 import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
+import type { HrmSync } from '@/lib/kpi-v2-hrm-client';
 
 type Row = StoredKpiV2 & { name: string; branchName: string };
-type Payload = { period: string; view: 'organization' | 'branch' | 'self'; results: Row[] };
+type Payload = {
+  period: string;
+  view: 'organization' | 'branch' | 'self';
+  admin: boolean;
+  sync: HrmSync | null;
+  results: Row[];
+};
+type Level = 'company' | 'branch' | 'shift' | 'station' | 'person';
 
-const TEXT = {
-  ar: {
-    title: 'مؤشرات الأداء',
-    tabNew: 'الحساب الجديد',
-    tabOld: 'الحساب السابق',
-    draft: 'للمراجعة فقط. لا يؤثر على الراتب أو المكافآت أو الخصومات أو الإنذارات.',
-    archive: 'الحساب الجديد يبدأ من 1/1/2027، ولا يحسب أي مهام قبله.',
-    previousMonth: 'الشهر السابق',
-    nextMonth: 'الشهر التالي',
-    scopes: { branch: 'الفرع', leader: 'الإدارة', employee: 'الموظفون' },
-    self: { branch: 'فرعي', leader: 'نتيجتي', employee: 'نتيجتي' },
-    reasons: {
-      OK: 'نهائية',
-      NO_TASKS: 'لا مهام شخصية',
-      AWAITING_REVIEW: 'بانتظار مراجعة الجودة',
-      INCOMPLETE: 'أولية، البيانات غير مكتملة',
-      SOURCE_UNAVAILABLE: 'تعذّر الوصول لبيانات الدوام',
-      HRM_NOT_LINKED: 'أولية، الدوام غير مربوط بعد',
-    },
-    noTasksBranch: 'لا مهام مطلوبة',
-    notRated: 'بدون تقييم شخصي، عمله محسوب على الفرع',
-    parts: {
-      personal: 'المهام الشخصية',
-      branchOnShift: 'الفرع وقت الشفت',
-      branchQuality: 'جودة الفرع',
-      admin: 'المهام الإدارية',
-      teamFollowUp: 'متابعة الفريق',
-    },
-    settings: 'إعدادات الموظفين',
-    settingsNote: 'ثلاثة إعدادات منفصلة، تغيير واحد لا يغيّر الباقي ولا يمس العقد أو الحساب. المحطة والشفت يُطبقان على المهام التي لم يبدأ وقتها.',
-    kpi: 'يخضع للتقييم',
-    photo: 'مسؤول عن التصوير',
-    station: 'المحطة',
-    shift: 'الشفت',
-    stations: { barista: 'باريستا', kitchen: 'مطبخ' },
-    shifts: { morning: 'صباح', midday: 'ظهر', night: 'ليل' },
-    times: { morning: '8:00 – 14:00', midday: '14:00 – 20:00', night: '20:00 – 8:00' },
-    stationByHrm: 'حسب الـHR',
-    shiftByHrm: 'حسب الشفت المنشور',
-    yes: 'نعم',
-    no: 'لا',
-    states: { on: 'نعم', off: 'لا', unknown: 'غير محدد في الـHR' },
-    byHand: 'اختيارك',
-    byHrm: 'حسب الـHR',
-    reset: 'رجّعه حسب الـHR',
-    kpiNoPhoto: 'لن تصله مهام قياس بالصور. إذا ما كان عنده مهام شخصية ثانية، تبقى نتيجته غير مكتملة.',
-    photoNoKpi: 'يصوّر بدون تقييم شخصي، وعمله يُحسب على الفرع.',
-    saveError: 'لم يُحفظ التغيير. حاول مرة ثانية.',
-    components: {
-      on_time_execution: 'التنفيذ بالموعد',
-      approved_quality: 'جودة الفحوصات المراجَعة',
-      issue_resolution: 'معالجة المشاكل ضمن المهلة',
-    },
-    noEvidence: 'لا بيانات، وزنه موزّع على الباقي',
-    few: 'بيانات قليلة، لم يُحتسب',
-    counts: {
-      required: 'المطلوب',
-      completed: 'المنجز',
-      missed: 'غير المنجز',
-      completedLate: 'المتأخر',
-      reviewed: 'المراجَع',
-      rejected: 'المرفوض',
-      pendingQc: 'بانتظار QC',
-      notDueYet: 'لم يحن موعده',
-    },
-    critical: 'تنبيه: مخالفات حرجة',
-    open: 'مفتوحة',
-    closed: 'مغلقة',
-    shared: 'مهام مشتركة نفّذها',
-    sharedSelf: 'مهام مشتركة نفّذتها',
-    sharedNote: 'مسجّلة باسم المنفّذ، وتُحسب على الفرع.',
-    responsibility: 'فترات المسؤولية',
-    empty: 'لا توجد نتائج لهذا الشهر.',
-    error: 'تعذّر تحميل النتائج. حاول مرة ثانية.',
-    loading: 'جارٍ التحميل…',
-    through: 'البيانات حتى',
-    revision: 'الإصدار',
+const AR = {
+  title: 'الأداء التشغيلي',
+  tabNew: 'الحساب الجديد',
+  tabOld: 'أرشيف الحساب السابق',
+  draft: 'للمتابعة والمراجعة. غير مربوط بالراتب أو المكافآت أو الخصومات أو الإنذارات.',
+  archive: 'الحساب الرسمي يبدأ من 1/1/2027. ما قبله أرشيف في الحساب السابق.',
+  previousMonth: 'الشهر السابق',
+  nextMonth: 'الشهر التالي',
+  responsibilities: 'مسؤوليات المحطات',
+  levels: { company: 'الشركة', branch: 'الفروع', shift: 'الشفتات', station: 'المحطات', person: 'الأفراد' },
+  company: 'أداء الشركة',
+  shifts: { morning: 'الشفت الصباحي', evening: 'الشفت المسائي' },
+  stations: { barista: 'محطة الباريستا', kitchen: 'محطة المطبخ' },
+  leaders: 'مدراء الفروع',
+  employees: 'الموظفون',
+  reasons: {
+    OK: 'نتيجة نهائية',
+    NO_TASKS: 'لا مهام في هذه الفترة',
+    AWAITING_REVIEW: 'بانتظار مراجعة الجودة',
+    INCOMPLETE: 'بيانات غير كافية',
+    SOURCE_UNAVAILABLE: 'الـHR غير متصل، آخر نتيجة محفوظة',
+    HRM_NOT_LINKED: 'بيانات غير كافية',
   },
-  en: {
-    title: 'KPI',
-    tabNew: 'New calculation',
-    tabOld: 'Previous calculation',
-    draft: 'For review only. Not used for pay, bonuses, deductions or warnings.',
-    archive: 'The new calculation starts on 1/1/2027. Earlier tasks are not counted.',
-    previousMonth: 'Previous month',
-    nextMonth: 'Next month',
-    scopes: { branch: 'Branch', leader: 'Leaders', employee: 'Employees' },
-    self: { branch: 'My branch', leader: 'My result', employee: 'My result' },
-    reasons: {
-      OK: 'Final',
-      NO_TASKS: 'No personal tasks',
-      AWAITING_REVIEW: 'Awaiting QC review',
-      INCOMPLETE: 'Preliminary, data incomplete',
-      SOURCE_UNAVAILABLE: 'Attendance data unavailable',
-      HRM_NOT_LINKED: 'Preliminary, attendance not linked yet',
-    },
-    noTasksBranch: 'No required tasks',
-    notRated: 'No personal score, work counts on the branch',
-    parts: {
-      personal: 'Own tasks',
-      branchOnShift: 'Branch during shifts',
-      branchQuality: 'Branch quality',
-      admin: 'Administrative tasks',
-      teamFollowUp: 'Team follow-up',
-    },
-    settings: 'Employee settings',
-    settingsNote: 'Three separate settings. Changing one leaves the others, the contract and the account alone. Station and shift apply to tasks whose time has not started.',
-    kpi: 'Has a KPI',
-    photo: 'Takes photos',
-    station: 'Station',
-    shift: 'Shift',
-    stations: { barista: 'Barista', kitchen: 'Kitchen' },
-    shifts: { morning: 'Morning', midday: 'Midday', night: 'Night' },
-    times: { morning: '8:00 – 14:00', midday: '14:00 – 20:00', night: '20:00 – 8:00' },
-    stationByHrm: 'From HR',
-    shiftByHrm: 'Published shift',
-    yes: 'Yes',
-    no: 'No',
-    states: { on: 'Yes', off: 'No', unknown: 'Not set in HR' },
-    byHand: 'Your choice',
-    byHrm: 'From HR',
-    reset: 'Use HR setting',
-    kpiNoPhoto: 'Gets no photo measurements. Without other personal tasks the result stays incomplete.',
-    photoNoKpi: 'Takes photos without a personal score. The work counts on the branch.',
-    saveError: 'The change was not saved. Try again.',
-    components: {
-      on_time_execution: 'Done on time',
-      approved_quality: 'Quality of reviewed checks',
-      issue_resolution: 'Issues resolved in time',
-    },
-    noEvidence: 'No data, weight shared by the rest',
-    few: 'Too little data, not counted',
-    counts: {
-      required: 'Required',
-      completed: 'Done',
-      missed: 'Not done',
-      completedLate: 'Late',
-      reviewed: 'Reviewed',
-      rejected: 'Rejected',
-      pendingQc: 'Awaiting QC',
-      notDueYet: 'Not due yet',
-    },
-    critical: 'Alert: critical violations',
-    open: 'Open',
-    closed: 'Closed',
-    shared: 'Shared tasks carried out',
-    sharedSelf: 'Shared tasks you carried out',
-    sharedNote: 'Recorded under the person who did them, scored on the branch.',
-    responsibility: 'Responsibility periods',
-    empty: 'No results for this month.',
-    error: 'Results could not be loaded. Try again.',
-    loading: 'Loading…',
-    through: 'Data through',
-    revision: 'Revision',
+  notRated: 'لا يخضع للتقييم، وعمله محسوب على الفرع',
+  gapsTitle: 'سبب عدم اكتمال النتيجة',
+  gaps: {
+    PERIOD_RUNNING: 'الشهر لم ينتهِ بعد',
+    NO_PUBLISHED_SHIFT: 'لا يوجد شفت منشور له في الـHR',
+    DUTY_UNKNOWN: 'أيام بدون بيانات دوام من الـHR',
+    FEW_TASKS: 'عدد المهام أقل من الحد الأدنى',
+    FEW_REVIEWED: 'عدد الفحوصات المراجَعة أقل من الحد الأدنى',
+    AWAITING_REVIEW: 'فحوصات بانتظار مراجعة الجودة، ولا تخفض العلامة',
+    FEW_HR_NOTES: 'تقييمات الأداء والمهارات أقل من 3 هذا الشهر',
+    STATION_UNKNOWN: 'محطة الموظف غير محددة',
+    NO_RESPONSIBILITY_PERIOD: 'لا توجد فترة مسؤولية مسجّلة للمدير في الـHR',
+    KPI_UNDECIDED: 'نوع الدوام غير محدد في الـHR، فلا نعرف إذا كان يخضع للتقييم',
+    SOURCE_UNAVAILABLE: 'تعذّر الاتصال بالـHR',
+    HRM_NOT_LINKED: 'الـHR غير مربوط بعد',
   },
-} as const;
+  parts: {
+    individual: 'الأداء والمهارات والانضباط',
+    ownTasks: 'تنفيذ مهامه الشخصية',
+    stationQuality: 'جودة محطته خلال شفتاته',
+    branchQuality: 'جودة الفرع',
+    teamFollowUp: 'توزيع المسؤوليات ومتابعة الفريق',
+    correctiveActions: 'معالجة المخالفات',
+  },
+  noViolations: 'لا توجد مخالفات كافية للحكم، ووزنه موزّع على الباقي',
+  components: {
+    on_time_execution: 'التنفيذ بالموعد',
+    approved_quality: 'جودة الفحوصات المراجَعة',
+    issue_resolution: 'معالجة المخالفات ضمن المهلة',
+    distribution: 'مهام لها مسؤول محدد',
+    hr_notes: 'تقييمات الـHR',
+  },
+  evidence: 'من',
+  noEvidence: 'لا بيانات، وزنه موزّع على الباقي',
+  few: 'بيانات قليلة، لم يُحتسب',
+  counts: {
+    required: 'المطلوبة',
+    completed: 'المنجزة',
+    completedLate: 'المتأخرة',
+    missed: 'غير المنجزة',
+    rejected: 'المرفوضة',
+    pendingQc: 'المعلّقة',
+    notDueYet: 'لم يحن وقتها',
+    excluded: 'خارج الحساب',
+  },
+  tasks: 'عرض المهام',
+  hideTasks: 'إخفاء المهام',
+  owner: 'المسؤول',
+  nobody: 'بدون مسؤول، على الفرع',
+  doneBy: 'نفّذها',
+  states: {
+    approved: 'مقبولة',
+    rejected: 'مرفوضة',
+    pending: 'بانتظار المراجعة',
+    missed: 'لم تُنفّذ',
+    late: 'متأخرة',
+  },
+  excluded: {
+    NOT_DUE_YET: 'لم يحن وقتها',
+    BRANCH_CLOSED: 'الفرع مغلق',
+    ON_LEAVE: 'إجازة، لا تُحتسب',
+    HOLIDAY: 'عطلة، لا تُحتسب',
+    NOT_SCHEDULED: 'ليس على رأس عمله، لا تُحتسب',
+    OUTSIDE_SHIFT: 'خارج الشفت، لا تُحتسب',
+    DUTY_UNKNOWN: 'بيانات الدوام ناقصة، لا تُحتسب',
+  },
+  movedFrom: 'انتقلت من',
+  first: 'أحدث 300 مهمة من أصل',
+  critical: 'مخالفات حرجة',
+  open: 'مفتوحة',
+  closed: 'مغلقة',
+  shared: 'مهام ساهم في تنفيذها',
+  sharedNote: 'مسجّلة باسمه، وتُحسب على الفرع والمحطة.',
+  responsibility: 'فترات المسؤولية',
+  empty: 'لا توجد نتائج لهذا الشهر.',
+  error: 'تعذّر تحميل النتائج. حاول مرة ثانية.',
+  loading: 'جارٍ التحميل…',
+  through: 'البيانات حتى',
+  revision: 'الإصدار',
+  formula: 'معادلة',
+  sync: {
+    title: 'الربط مع الـHR',
+    linked: 'متصل',
+    not_linked: 'غير مربوط',
+    unavailable: 'الاتصال مقطوع، والنتائج السابقة محفوظة',
+    never: 'لم تتم أي مزامنة ناجحة بعد',
+    last: 'آخر مزامنة ناجحة',
+    people: 'موظفون مربوطون',
+    branches: 'فروع مربوطة',
+    onDuty: 'أيام دوام منشورة',
+    types: 'نوع الدوام محدد',
+    stations: 'المحطة محددة',
+    noShifts: 'لا توجد شفتات منشورة في الـHR لهذه الفترة، لذلك لا يمكن تقييم الموظفين.',
+  },
+};
+const EN: typeof AR = {
+  title: 'Operational performance',
+  tabNew: 'New calculation',
+  tabOld: 'Previous, archive',
+  draft: 'For follow-up and review. Not linked to pay, bonuses, deductions or warnings.',
+  archive: 'The official calculation starts on 1/1/2027. Earlier months are in the archive.',
+  previousMonth: 'Previous month',
+  nextMonth: 'Next month',
+  responsibilities: 'Station responsibilities',
+  levels: { company: 'Company', branch: 'Branches', shift: 'Shifts', station: 'Stations', person: 'People' },
+  company: 'Company performance',
+  shifts: { morning: 'Morning shift', evening: 'Evening shift' },
+  stations: { barista: 'Barista station', kitchen: 'Kitchen station' },
+  leaders: 'Branch managers',
+  employees: 'Employees',
+  reasons: {
+    OK: 'Final result',
+    NO_TASKS: 'No tasks in this period',
+    AWAITING_REVIEW: 'Awaiting QC review',
+    INCOMPLETE: 'Insufficient Data',
+    SOURCE_UNAVAILABLE: 'HR not reachable, last result kept',
+    HRM_NOT_LINKED: 'Insufficient Data',
+  },
+  notRated: 'Not rated, work counts on the branch',
+  gapsTitle: 'Why the result is not complete',
+  gaps: {
+    PERIOD_RUNNING: 'The month has not ended',
+    NO_PUBLISHED_SHIFT: 'No published shift in HR',
+    DUTY_UNKNOWN: 'Days without duty data from HR',
+    FEW_TASKS: 'Fewer tasks than the minimum',
+    FEW_REVIEWED: 'Fewer reviewed checks than the minimum',
+    AWAITING_REVIEW: 'Checks awaiting QC review. They do not lower the score',
+    FEW_HR_NOTES: 'Fewer than 3 performance and skills ratings this month',
+    STATION_UNKNOWN: 'The station is not set',
+    NO_RESPONSIBILITY_PERIOD: 'HR has no responsibility period for this manager',
+    KPI_UNDECIDED: 'HR has not said if they are full time, so it is not known if they are rated',
+    SOURCE_UNAVAILABLE: 'HR could not be reached',
+    HRM_NOT_LINKED: 'HR is not linked yet',
+  },
+  parts: {
+    individual: 'Performance, skills and discipline',
+    ownTasks: 'Own tasks carried out',
+    stationQuality: 'Station quality during shifts',
+    branchQuality: 'Branch quality',
+    teamFollowUp: 'Sharing out work and team follow-up',
+    correctiveActions: 'Violations dealt with',
+  },
+  noViolations: 'Too few violations to judge, weight shared by the rest',
+  components: {
+    on_time_execution: 'Done on time',
+    approved_quality: 'Quality of reviewed checks',
+    issue_resolution: 'Violations resolved in time',
+    distribution: 'Tasks with a named owner',
+    hr_notes: 'HR ratings',
+  },
+  evidence: 'of',
+  noEvidence: 'No data, weight shared by the rest',
+  few: 'Too little data, not counted',
+  counts: {
+    required: 'Required',
+    completed: 'Done',
+    completedLate: 'Late',
+    missed: 'Not done',
+    rejected: 'Rejected',
+    pendingQc: 'Pending',
+    notDueYet: 'Not due yet',
+    excluded: 'Left out',
+  },
+  tasks: 'Show tasks',
+  hideTasks: 'Hide tasks',
+  owner: 'Owner',
+  nobody: 'No owner, counts on the branch',
+  doneBy: 'Done by',
+  states: { approved: 'Approved', rejected: 'Rejected', pending: 'Awaiting review', missed: 'Not done', late: 'Late' },
+  excluded: {
+    NOT_DUE_YET: 'Not due yet',
+    BRANCH_CLOSED: 'Branch closed',
+    ON_LEAVE: 'On leave, not counted',
+    HOLIDAY: 'Holiday, not counted',
+    NOT_SCHEDULED: 'Not on duty, not counted',
+    OUTSIDE_SHIFT: 'Outside the shift, not counted',
+    DUTY_UNKNOWN: 'Duty data missing, not counted',
+  },
+  movedFrom: 'Moved from',
+  first: 'Latest 300 tasks of',
+  critical: 'Critical violations',
+  open: 'Open',
+  closed: 'Closed',
+  shared: 'Tasks they helped with',
+  sharedNote: 'Recorded under their name, scored on the branch and station.',
+  responsibility: 'Responsibility periods',
+  empty: 'No results for this month.',
+  error: 'Results could not be loaded. Try again.',
+  loading: 'Loading…',
+  through: 'Data through',
+  revision: 'Revision',
+  formula: 'Formula',
+  sync: {
+    title: 'HR link',
+    linked: 'Connected',
+    not_linked: 'Not linked',
+    unavailable: 'Connection lost, earlier results kept',
+    never: 'No successful sync yet',
+    last: 'Last successful sync',
+    people: 'Linked people',
+    branches: 'Linked branches',
+    onDuty: 'Published duty days',
+    types: 'With employment type',
+    stations: 'With station',
+    noShifts: 'HR has no published shifts for this period, so people cannot be rated.',
+  },
+};
+const TEXT = { ar: AR, en: EN };
 
-const SCOPE_ORDER: KpiScope[] = ['branch', 'leader', 'employee'];
+const LEVELS: Level[] = ['company', 'branch', 'shift', 'station', 'person'];
+const START = '2027-01';
 const CARD = 'rounded-2xl border border-gray-200 bg-white dark:border-ios-dark-separator dark:bg-ios-dark-elevated';
+const levelOf = (scope: KpiScope): Level => (scope === 'employee' || scope === 'leader' ? 'person' : scope);
 
 function currentMonth(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Amman', year: 'numeric', month: '2-digit' })
+  const month = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Amman', year: 'numeric', month: '2-digit' })
     .format(new Date())
     .slice(0, 7);
+  return month < START ? START : month;
 }
 
 function shiftMonth(period: string, by: number): string {
   const [y, m] = period.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1 + by, 1)).toISOString().slice(0, 7);
 }
+
+const dateTime = (iso: string) =>
+  new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Amman', dateStyle: 'short', timeStyle: 'short' }).format(
+    new Date(iso)
+  );
 
 function MonthStep({ label, onClick, direction }: { label: string; onClick: () => void; direction: 'back' | 'forward' }) {
   return (
@@ -205,6 +298,7 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
   const { locale } = useLanguage();
   const t = TEXT[locale];
   const [tab, setTab] = useState<'new' | 'old'>('new');
+  const [level, setLevel] = useState<Level | null>(null);
   const [period, setPeriod] = useState(currentMonth);
   const [data, setData] = useState<Payload | null>(null);
   const [failed, setFailed] = useState(false);
@@ -223,6 +317,33 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
       });
     return () => abort.abort();
   }, [period]);
+
+  const levels = LEVELS.filter((l) => data?.results.some((r) => levelOf(r.scope) === l));
+  const shown = level && levels.includes(level) ? level : levels[0];
+  const title = (r: Row) => {
+    const [, part] = r.subjectId.split(':');
+    if (r.scope === 'company') return t.company;
+    if (r.scope === 'shift') return `${r.branchName} · ${t.shifts[part as 'morning']}`;
+    if (r.scope === 'station') return `${r.branchName} · ${t.stations[part as 'barista']}`;
+    return r.name;
+  };
+  const cards = (rows: Row[]) => (
+    <ul className="space-y-2">
+      {rows
+        .map((row) => ({ row, name: title(row) }))
+        .sort((a, b) => a.name.localeCompare(b.name, locale, { numeric: true }))
+        .map(({ row, name }) => (
+          <ResultCard
+            key={row.resultId}
+            row={row}
+            name={name}
+            startOpen={rows.length === 1}
+            canList={person(row) || (row.scope !== 'company' && data?.view !== 'self')}
+          />
+        ))}
+    </ul>
+  );
+  const rows = data?.results.filter((r) => levelOf(r.scope) === shown) ?? [];
 
   return (
     <div className="mx-auto max-w-xl space-y-4">
@@ -250,6 +371,18 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
             <h1 className="text-2xl font-bold tracking-tight text-app-primary">{t.title}</h1>
             <p className="mt-1 text-sm leading-relaxed text-app-muted">{t.draft}</p>
           </div>
+          {data?.view === 'organization' ? <SyncCard sync={data.sync} /> : null}
+          {data && data.view !== 'self' ? (
+            <Link
+              href="/dashboard/kpi/responsibilities"
+              className={`flex min-h-12 items-center justify-between px-4 font-semibold text-app-primary touch-manipulation ${CARD}`}
+            >
+              {t.responsibilities}
+              <svg viewBox="0 0 24 24" className="h-5 w-5 rotate-180 text-app-muted rtl:rotate-0" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true">
+                <path d="M15 5l-7 7 7 7" />
+              </svg>
+            </Link>
+          ) : null}
           <div className={`flex items-center justify-between ${CARD}`}>
             <MonthStep label={t.previousMonth} onClick={() => setPeriod(shiftMonth(period, -1))} direction="back" />
             <p className="text-base font-semibold text-app-primary" aria-live="polite">
@@ -261,279 +394,117 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
             </p>
             <MonthStep label={t.nextMonth} onClick={() => setPeriod(shiftMonth(period, 1))} direction="forward" />
           </div>
-          {period < '2027-01' ? (
-            <p className="text-sm font-medium text-app-muted">{t.archive}</p>
-          ) : null}
+          {period < START ? <p className="text-sm font-medium text-app-muted">{t.archive}</p> : null}
           {failed ? <p className="text-sm text-red-600">{t.error}</p> : null}
           {!data && !failed ? <p className="text-sm text-app-muted">{t.loading}</p> : null}
-          {data && !data.results.length ? <p className="text-sm text-app-muted">{t.empty}</p> : null}
-          {data
-            ? SCOPE_ORDER.map((scope) => {
-                const rows = data.results
-                  .filter((r) => r.scope === scope)
-                  .sort((a, b) => a.name.localeCompare(b.name, locale, { numeric: true }));
-                if (!rows.length) return null;
-                return (
+          {data && !data.results.length && period >= START ? <p className="text-sm text-app-muted">{t.empty}</p> : null}
+          {levels.length > 1 ? (
+            <div
+              className="grid rounded-2xl bg-gray-100 p-1 dark:bg-ios-dark-fill"
+              style={{ gridTemplateColumns: `repeat(${levels.length}, minmax(0, 1fr))` }}
+              role="tablist"
+            >
+              {levels.map((l) => (
+                <button
+                  key={l}
+                  type="button"
+                  role="tab"
+                  aria-selected={shown === l}
+                  onClick={() => setLevel(l)}
+                  className={`min-h-11 rounded-xl px-1 text-sm font-semibold touch-manipulation ${
+                    shown === l ? 'bg-white text-app-primary shadow-sm dark:bg-ios-dark-elevated' : 'text-app-muted'
+                  }`}
+                >
+                  {t.levels[l]}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          {shown === 'person'
+            ? (['leader', 'employee'] as const).map((scope) => {
+                const list = rows.filter((r) => r.scope === scope);
+                return list.length ? (
                   <section key={scope} className="space-y-2">
-                    <h2 className="text-base font-bold text-app-primary">
-                      {data.view === 'self' ? t.self[scope] : t.scopes[scope]}
-                    </h2>
-                    <ul className="space-y-2">
-                      {rows.map((r) => (
-                        <ResultCard
-                          key={r.resultId}
-                          row={r}
-                          self={data.view === 'self'}
-                          startOpen={data.view === 'self' || (scope === 'branch' && rows.length === 1)}
-                        />
-                      ))}
-                    </ul>
+                    <h2 className="text-base font-bold text-app-primary">{scope === 'leader' ? t.leaders : t.employees}</h2>
+                    {cards(list)}
                   </section>
-                );
+                ) : null;
               })
-            : null}
-          {data?.view === 'organization' ? <EmployeeSettings /> : null}
+            : rows.length
+              ? cards(rows)
+              : null}
+          {data?.admin ? <EmployeeSettings /> : null}
         </>
       )}
     </div>
   );
 }
 
-type Person = {
-  id: string;
-  name: string;
-  branchName: string;
-  kpi: 'on' | 'off' | 'unknown';
-  source: 'manual' | 'hrm';
-  photoTasks: boolean;
-  leader: boolean;
-  station: 'barista' | 'kitchen' | null;
-  shift: 'morning' | 'midday' | 'night' | null;
-};
-
-function Switch({ label, on, disabled, onChange }: { label: string; on: boolean; disabled: boolean; onChange: () => void }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onChange}
-      className="flex h-11 w-14 shrink-0 items-center touch-manipulation disabled:opacity-50"
-    >
-      <span
-        className={`flex h-8 w-14 items-center rounded-full p-1 ${
-          on ? 'justify-end bg-green-600' : 'justify-start bg-gray-300 dark:bg-ios-dark-fill'
-        }`}
-      >
-        <span className="h-6 w-6 rounded-full bg-white shadow-sm" />
-      </span>
-    </button>
-  );
-}
-
-function Choice({
-  label,
-  value,
-  fallback,
-  options,
-  disabled,
-  onChange,
-}: {
-  label: string;
-  value: string | null;
-  fallback: string;
-  options: [string, string][];
-  disabled: boolean;
-  onChange: (value: string | null) => void;
-}) {
-  return (
-    <label className="block min-w-0">
-      <span className="mb-1 block text-sm font-semibold text-app-primary">{label}</span>
-      <select
-        value={value ?? ''}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value || null)}
-        className="min-h-12 w-full rounded-xl border border-gray-200 bg-white px-3 text-base text-app-primary disabled:opacity-50 dark:border-ios-dark-separator dark:bg-ios-dark-elevated"
-      >
-        <option value="">{fallback}</option>
-        {options.map(([key, text]) => (
-          <option key={key} value={key}>
-            {text}
-          </option>
-        ))}
-      </select>
-    </label>
-  );
-}
-
-/** Shown only to people the API lets in: the owner and HR reviewers. */
-function EmployeeSettings() {
+function SyncCard({ sync }: { sync: HrmSync | null }) {
   const { locale } = useLanguage();
-  const t = TEXT[locale];
-  const [people, setPeople] = useState<Person[]>([]);
-  const [canEditPhotos, setCanEditPhotos] = useState(false);
-  const [open, setOpen] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-
-  const load = () =>
-    fetch('/api/kpi/v2/employees', { credentials: 'include', cache: 'no-store' })
-      .then(async (r) => {
-        const body = r.ok ? ((await r.json()) as { employees: Person[]; canEditPhotos: boolean }) : null;
-        setPeople(body?.employees ?? []);
-        setCanEditPhotos(body?.canEditPhotos ?? false);
-      })
-      .catch(() => setPeople([]));
-  useEffect(() => {
-    void load();
-  }, []);
-
-  async function send(url: string, method: 'PUT' | 'POST', body: object) {
-    setBusy(true);
-    setFailed(false);
-    const ok = await fetch(url, {
-      method,
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    }).then(
-      (r) => r.ok,
-      () => false
-    );
-    if (ok) await load();
-    setFailed(!ok);
-    setBusy(false);
-  }
-  const save = (employeeId: string, change: { enabled?: boolean | null; station?: string | null; shift?: string | null }) =>
-    void send('/api/kpi/v2/employees', 'PUT', { employeeId, ...change });
-
-  if (!people.length) return null;
+  const t = TEXT[locale].sync;
+  const state = sync?.state ?? 'not_linked';
+  const c = sync?.counts;
+  const facts = c
+    ? ([
+        [t.people, `${c.linkedPeople}/${c.people}`],
+        [t.branches, `${c.linkedBranches}/${c.branches}`],
+        [t.onDuty, String(c.onDutyDays)],
+        [t.types, `${c.withEmploymentType}/${c.people}`],
+        [t.stations, `${c.withStation}/${c.people}`],
+      ] as const)
+    : [];
   return (
-    <section className="space-y-2">
-      <h2 className="text-base font-bold text-app-primary">{t.settings}</h2>
-      <p className="text-sm leading-relaxed text-app-muted">{t.settingsNote}</p>
-      {failed ? (
-        <p role="alert" className="text-sm text-red-600">
-          {t.saveError}
+    <section className={`space-y-2 p-4 text-sm ${CARD}`}>
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-bold text-app-primary">{t.title}</h2>
+        <p className="flex items-center gap-2 font-semibold text-app-primary">
+          <span
+            aria-hidden="true"
+            className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+              state === 'linked' ? 'bg-green-600' : state === 'unavailable' ? 'bg-red-600' : 'bg-gray-400'
+            }`}
+          />
+          {t[state]}
         </p>
+      </div>
+      <p className="text-app-muted">
+        {sync?.lastSuccessAt ? (
+          <>
+            {t.last}: <bdi className="tabular-nums">{dateTime(sync.lastSuccessAt)}</bdi>
+          </>
+        ) : (
+          t.never
+        )}
+      </p>
+      {facts.length ? (
+        <dl className="space-y-1">
+          {facts.map(([label, value]) => (
+            <div key={label} className="flex justify-between gap-3">
+              <dt className="text-app-muted">{label}</dt>
+              <dd className="font-semibold tabular-nums text-app-primary">
+                <bdi>{value}</bdi>
+              </dd>
+            </div>
+          ))}
+        </dl>
       ) : null}
-      <ul className={`divide-y divide-gray-200 dark:divide-ios-dark-separator ${CARD}`}>
-        {people.map((p) => {
-          const summary = [
-            `${t.kpi}: ${t.states[p.kpi]}`,
-            `${t.photo}: ${p.photoTasks ? t.yes : t.no}`,
-            p.station && t.stations[p.station],
-            p.shift && t.shifts[p.shift],
-          ].filter(Boolean);
-          const hint = p.leader ? null : p.kpi === 'on' && !p.photoTasks ? t.kpiNoPhoto : p.kpi === 'off' && p.photoTasks ? t.photoNoKpi : null;
-          return (
-            <li key={p.id}>
-              <button
-                type="button"
-                aria-expanded={open === p.id}
-                onClick={() => setOpen(open === p.id ? null : p.id)}
-                className="flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-start touch-manipulation"
-              >
-                <span className="min-w-0">
-                  <span className="block truncate font-semibold text-app-primary">{p.name}</span>
-                  <span className="block text-xs text-app-muted">{p.branchName}</span>
-                  <span className="block text-xs text-app-muted">{summary.join(' · ')}</span>
-                </span>
-                <svg
-                  viewBox="0 0 24 24"
-                  className={`h-5 w-5 shrink-0 text-app-muted ${open === p.id ? 'rotate-180' : ''}`}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={2}
-                  aria-hidden="true"
-                >
-                  <path d="M5 9l7 7 7-7" />
-                </svg>
-              </button>
-              {open === p.id ? (
-                <div className="space-y-3 px-4 pb-4">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-app-primary">{t.kpi}</p>
-                      <p className="text-xs text-app-muted">
-                        {t.states[p.kpi]} · {p.source === 'manual' ? t.byHand : t.byHrm}
-                      </p>
-                      {p.source === 'manual' ? (
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => save(p.id, { enabled: null })}
-                          className="min-h-11 text-xs font-semibold text-app-primary underline touch-manipulation disabled:opacity-50"
-                        >
-                          {t.reset}
-                        </button>
-                      ) : null}
-                    </div>
-                    <Switch
-                      label={`${t.kpi} · ${p.name}`}
-                      on={p.kpi === 'on'}
-                      disabled={busy}
-                      onChange={() => save(p.id, { enabled: p.kpi !== 'on' })}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <p className="text-sm font-semibold text-app-primary">{t.photo}</p>
-                    <Switch
-                      label={`${t.photo} · ${p.name}`}
-                      on={p.photoTasks}
-                      disabled={busy || !canEditPhotos}
-                      onChange={() =>
-                        void send('/api/photo-ops/employees', 'POST', { employeeId: p.id, required: !p.photoTasks })
-                      }
-                    />
-                  </div>
-                  {p.leader ? null : (
-                    <div className="space-y-3">
-                      <Choice
-                        label={t.station}
-                        value={p.station}
-                        fallback={t.stationByHrm}
-                        options={Object.entries(t.stations)}
-                        disabled={busy}
-                        onChange={(station) => save(p.id, { station })}
-                      />
-                      <Choice
-                        label={t.shift}
-                        value={p.shift}
-                        fallback={t.shiftByHrm}
-                        options={(Object.keys(t.shifts) as (keyof typeof t.shifts)[]).map((k) => [
-                          k,
-                          `${t.shifts[k]} (${t.times[k]})`,
-                        ])}
-                        disabled={busy}
-                        onChange={(shift) => save(p.id, { shift })}
-                      />
-                    </div>
-                  )}
-                  {hint ? <p className="text-xs leading-relaxed text-app-muted">{hint}</p> : null}
-                </div>
-              ) : null}
-            </li>
-          );
-        })}
-      </ul>
+      {c && !c.onDutyDays ? <p className="font-medium text-app-primary">{t.noShifts}</p> : null}
     </section>
   );
 }
 
-function ResultCard({ row, self, startOpen }: { row: Row; self: boolean; startOpen: boolean }) {
+const person = (row: Row) => row.scope === 'employee' || row.scope === 'leader';
+
+function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string; startOpen: boolean; canList: boolean }) {
   const { locale } = useLanguage();
   const t = TEXT[locale];
   const [open, setOpen] = useState(startOpen);
+  const [tasks, setTasks] = useState(false);
+  const isPerson = person(row);
   const shown = row.score ?? row.preliminaryScore;
-  const parts = row.parts;
-  const reason: string = !row.rated
-    ? t.notRated
-    : row.reasonCode === 'NO_TASKS' && row.scope === 'branch'
-      ? t.noTasksBranch
-      : t.reasons[row.reasonCode as KpiReasonCode];
+  const reason = row.rated ? t.reasons[row.reasonCode as KpiReasonCode] : t.notRated;
+  const gaps = row.rated && row.score == null ? (row.gaps ?? []) : [];
   const alerts = row.criticalAlerts;
   const hasTasks = row.counts.required + row.counts.notDueYet + row.counts.excluded > 0;
   return (
@@ -545,10 +516,8 @@ function ResultCard({ row, self, startOpen }: { row: Row; self: boolean; startOp
         className="flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-start touch-manipulation"
       >
         <span className="min-w-0">
-          <span className="block truncate font-semibold text-app-primary">{row.name}</span>
-          <span className="block text-xs text-app-muted">
-            {row.scope === 'branch' || self ? reason : `${row.branchName} · ${reason}`}
-          </span>
+          <span className="block font-semibold text-app-primary">{name}</span>
+          <span className="block text-xs text-app-muted">{isPerson ? `${row.branchName} · ${reason}` : reason}</span>
         </span>
         <span
           className={`shrink-0 text-2xl font-bold tabular-nums ${row.score == null ? 'text-app-muted' : 'text-app-primary'}`}
@@ -572,50 +541,48 @@ function ResultCard({ row, self, startOpen }: { row: Row; self: boolean; startOp
       ) : null}
       {open ? (
         <div className="space-y-4 px-4 pb-4 text-sm">
-          {parts ? (
-            <ul className="space-y-2">
-              {parts.map((p) => (
-                <li key={p.key} className="flex items-baseline justify-between gap-3">
-                  <span className="font-semibold">
-                    {t.parts[p.key]}{' '}
-                    <span className="font-normal text-app-muted">({p.weight}%)</span>
-                  </span>
-                  <span className="font-bold tabular-nums">
-                    {(p.score ?? p.preliminaryScore)?.toFixed(0) ?? '—'}
-                  </span>
+          {gaps.length ? (
+            <div className="rounded-xl bg-gray-50 p-3 dark:bg-ios-dark-fill">
+              <p className="font-semibold text-app-primary">{t.gapsTitle}</p>
+              <ul className="mt-1 space-y-0.5 text-app-muted">
+                {gaps.map((g) => (
+                  <li key={g}>{t.gaps[g as KpiGap]}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {row.parts ? (
+            <ul className="space-y-3">
+              {row.parts.map((p) => (
+                <li key={p.key}>
+                  <p className="flex items-baseline justify-between gap-3 font-semibold text-app-primary">
+                    <span>
+                      {t.parts[p.key]} <span className="font-normal text-app-muted">({p.weight}%)</span>
+                    </span>
+                    <span className="tabular-nums">
+                      {(p.counted ? p.score ?? p.preliminaryScore : null)?.toFixed(0) ?? '—'}
+                    </span>
+                  </p>
+                  {p.counted ? <Components list={p.components} t={t} /> : <p className="text-xs text-app-muted">{t.noViolations}</p>}
                 </li>
               ))}
             </ul>
+          ) : !isPerson ? (
+            <Components list={row.components} t={t} weights />
           ) : null}
-          {hasTasks && row.rated ? (
-            <>
-              <ul className="space-y-2">
-                {row.components.map((c) => (
-                  <li key={c.key} className="flex items-baseline justify-between gap-3">
-                    <span>
-                      {t.components[c.key as KpiV2ComponentKey]}{' '}
-                      <span className="text-app-muted">({c.weight}%)</span>
-                      {!c.counted ? (
-                        <span className="block text-xs text-app-muted">{c.evidenceCount ? t.few : t.noEvidence}</span>
-                      ) : null}
-                    </span>
-                    <span className="font-semibold tabular-nums">{c.score == null ? '—' : c.score.toFixed(0)}</span>
-                  </li>
-                ))}
-              </ul>
-              <dl className="grid grid-cols-4 gap-2 text-center">
-                {(Object.keys(t.counts) as (keyof typeof t.counts)[]).map((k) => (
-                  <div key={k} className="rounded-xl bg-gray-50 px-1 py-2 dark:bg-ios-dark-fill">
-                    <dd className="text-base font-bold tabular-nums text-app-primary">{row.counts[k]}</dd>
-                    <dt className="text-xs text-app-muted">{t.counts[k]}</dt>
-                  </div>
-                ))}
-              </dl>
-            </>
+          {hasTasks ? (
+            <dl className="grid grid-cols-4 gap-2 text-center">
+              {(Object.keys(t.counts) as (keyof typeof t.counts)[]).map((k) => (
+                <div key={k} className="rounded-xl bg-gray-50 px-1 py-2 dark:bg-ios-dark-fill">
+                  <dd className="text-base font-bold tabular-nums text-app-primary">{row.counts[k]}</dd>
+                  <dt className="text-xs text-app-muted">{t.counts[k]}</dt>
+                </div>
+              ))}
+            </dl>
           ) : null}
-          {row.sharedTasksPerformed ? (
+          {row.sharedTasksPerformed?.completed ? (
             <p>
-              <span className="font-semibold">{self ? t.sharedSelf : t.shared}: </span>
+              <span className="font-semibold">{t.shared}: </span>
               <span className="font-bold tabular-nums">{row.sharedTasksPerformed.completed}</span>
               <span className="block text-xs text-app-muted">{t.sharedNote}</span>
             </p>
@@ -625,31 +592,119 @@ function ResultCard({ row, self, startOpen }: { row: Row; self: boolean; startOp
               <p className="font-semibold">{t.responsibility}</p>
               <ul>
                 {row.responsibilityPeriods.map((p) => (
-                  <li key={`${p.branchId}:${p.from}`} className="flex justify-between gap-3 tabular-nums">
+                  <li key={`${p.branchId}:${p.from}`} className="tabular-nums">
                     <bdi>
                       {p.from} – {p.to}
                     </bdi>
-                    <span className="font-semibold">
-                      {(p.branchScore ?? p.branchPreliminaryScore)?.toFixed(0) ?? '—'}
-                    </span>
                   </li>
                 ))}
               </ul>
             </div>
           ) : null}
+          {canList && hasTasks ? (
+            <button
+              type="button"
+              aria-expanded={tasks}
+              onClick={() => setTasks(!tasks)}
+              className="min-h-11 w-full rounded-xl border border-gray-200 font-semibold text-app-primary touch-manipulation dark:border-ios-dark-separator"
+            >
+              {tasks ? t.hideTasks : t.tasks}
+            </button>
+          ) : null}
+          {tasks ? <Evidence row={row} /> : null}
           <p className="text-xs text-app-muted">
-            {t.through}{' '}
-            <bdi>
-              {new Intl.DateTimeFormat('en-GB', {
-                timeZone: 'Asia/Amman',
-                dateStyle: 'short',
-                timeStyle: 'short',
-              }).format(new Date(row.dataThrough))}
-            </bdi>{' '}
-            · {t.revision} {row.revision}
+            {t.through} <bdi>{dateTime(row.dataThrough)}</bdi> · {t.formula} <bdi>{row.formulaVersion}</bdi> · {t.revision}{' '}
+            {row.revision}
           </p>
         </div>
       ) : null}
     </li>
+  );
+}
+
+function Components({ list, t, weights }: { list: Row['components']; t: typeof AR; weights?: boolean }) {
+  return (
+    <ul className="space-y-1">
+      {list.map((c) => (
+        <li key={c.key} className="flex items-baseline justify-between gap-3 text-app-muted">
+          <span>
+            {t.components[c.key]}
+            {weights ? ` (${c.weight}%)` : ''}
+            {!c.counted ? <span className="block text-xs">{c.evidenceCount ? t.few : t.noEvidence}</span> : null}
+          </span>
+          <span className="shrink-0 tabular-nums">
+            {c.score == null ? '—' : c.score.toFixed(0)}{' '}
+            <span className="text-xs">
+              ({t.evidence} {c.evidenceCount})
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+type Task = {
+  id: string;
+  day: string;
+  shift: 'morning' | 'evening';
+  titleAr: string;
+  titleEn: string;
+  owner: string | null;
+  doneBy: string | null;
+  onTime: boolean | null;
+  review: 'approved' | 'rejected' | 'pending' | null;
+  excludedBecause: keyof typeof AR.excluded | null;
+  transfer: { from: string | null; reason: string } | null;
+};
+
+function Evidence({ row }: { row: Row }) {
+  const { locale } = useLanguage();
+  const t = TEXT[locale];
+  const [data, setData] = useState<{ total: number; tasks: Task[] } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const query = new URLSearchParams({ period: row.period, scope: row.scope, subjectId: row.subjectId });
+    fetch(`/api/kpi/v2/evidence?${query}`, { credentials: 'include', cache: 'no-store' })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(String(r.status));
+        setData(await r.json());
+      })
+      .catch(() => setFailed(true));
+  }, [row.period, row.scope, row.subjectId]);
+  if (failed) return <p className="text-red-600">{t.error}</p>;
+  if (!data) return <p className="text-app-muted">{t.loading}</p>;
+  const stateOf = (x: Task) =>
+    x.excludedBecause
+      ? t.excluded[x.excludedBecause]
+      : !x.review
+        ? t.states.missed
+        : x.onTime === false
+          ? `${t.states[x.review]} · ${t.states.late}`
+          : t.states[x.review];
+  return (
+    <div>
+      {data.total > data.tasks.length ? (
+        <p className="mb-1 text-xs text-app-muted">
+          {t.first} {data.total}
+        </p>
+      ) : null}
+      <ul className="divide-y divide-gray-200 dark:divide-ios-dark-separator">
+        {data.tasks.map((x) => (
+          <li key={x.id} className="py-2">
+            <p className="flex items-baseline justify-between gap-3">
+              <span className="font-semibold text-app-primary">{locale === 'ar' ? x.titleAr : x.titleEn}</span>
+              <span className="shrink-0 text-xs text-app-primary">{stateOf(x)}</span>
+            </p>
+            <p className="text-xs text-app-muted">
+              <bdi className="tabular-nums">{x.day}</bdi> · {t.shifts[x.shift]}
+              {person(row) ? '' : ` · ${x.owner ? `${t.owner}: ${x.owner}` : t.nobody}`}
+              {x.doneBy && x.doneBy !== x.owner ? ` · ${t.doneBy}: ${x.doneBy}` : ''}
+              {x.transfer?.from ? ` · ${t.movedFrom} ${x.transfer.from}` : ''}
+            </p>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

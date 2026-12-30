@@ -1,29 +1,34 @@
 # KPI v2
 
-Separate results for branches, employees and leaders. Formula version `2027.3`. The owner approved the rules for staging on 30/12/2026. Staging runs it since that day, with invented people only. Production does not: v2 stays off there until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
+Operational performance for the company, branches, shifts, stations and people. Formula version `2027.4`, from the owner's specification of 30/12/2026. Staging runs it since that day, with invented people only. Production does not: v2 stays off there until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
 
-Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads the HRM), `kpi-v2-duty.ts` (duty data the rules use), `kpi-v2-data.ts` (loading and storage), `kpi-v2-hrm-feed.ts` (response for the HRM). Tests: `npm run verify:kpi-v2`, and `scripts/kpi-v2-scenarios.ts` against a real database (local copy or staging).
+Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads the HRM), `kpi-v2-duty.ts` (duty data the rules use), `kpi-v2-data.ts` (loading and storage), `kpi-v2-hrm-feed.ts` (response for the HRM). Tests: `npm run verify:kpi-v2`, and `scripts/kpi-v2-scenarios.ts` against a real database (local copy or staging), and `scripts/kpi-v2-scale.ts` for 500 employees.
 
 ## Rules
 
 - **Scope** comes from the schedule. Aimed at nobody in particular: `branch`. A named employee or a staff role: `employee`. A manager or assistant manager: `leader`.
 - **A branch task counts once**, on the branch. The person who did it is recorded in `sharedTasksPerformed`, not scored. Colleagues are untouched.
-- **Automatic distribution:** five per-shift measurements (coffee calibration, shot weight, portafilter dose, water TDS, grill temperature) get one owner. The hourly run picks among active staff whom the app already sends that task to and whose published shift covers at least an hour of the window, and evens out the load. Only staff with KPI on can own one, and their station has to match (`barista` or `kitchen`; the job title is used when the HRM sends no station; unknown falls back to the photo types they are assigned here). Calibration weighs 2 and a single reading 1; the person with the least weight per published hour gets the next task. The owner is stored before the window opens and is then fixed. If the shift changes before that, the owner changes too. With no owner, the task stays with the branch. When a colleague does it first, it counts on the branch and neither helps nor hurts the owner.
-- **Who has a KPI.** Each person can be switched on or off on the KPI page (owner and HR reviewers), stored in `KpiV2EmployeeSetting`. It never touches their contract, account or photo tasks. Without a choice the HRM decides: active full-time staff are on, part-time are off, leaders are on, anything else is unknown. Off: `rated: false`, no named tasks, work counts on the branch. Unknown: `INCOMPLETE`, no named tasks. `Employee.employmentType` in this app is not used.
-- **Three separate settings per person**, all on the KPI page. Changing one leaves the others alone.
+- **One task, one person.** `KpiV2Responsibility` (page `/dashboard/kpi/responsibilities`) names who answers for each station (`barista`, `kitchen`) in a branch, for all shifts or morning and evening apart, with a substitute. The hourly run gives each station task to the responsible person when their published shift covers at least an hour of the window, else to the substitute. Every move is kept in `KpiV2TaskTransfer` with its reason. Nobody on duty: the task stays with the branch. The owner is stored before the window opens and is then fixed; a shift or leave changed before that moves the task. Only that person gets the photo task and its reminders. When a colleague does it anyway, it counts on the branch and station and neither helps nor hurts the owner.
+- **Stations with nobody named** keep the older rule: five per-shift measurements (coffee calibration, shot weight, portafilter dose, water TDS, grill temperature) are shared out evenly by difficulty per published hour among staff with KPI on, and the rest stay shared.
+- **Shifts.** A published shift that starts 5:00-13:59 is morning, otherwise evening. After midnight still belongs to the shift it started in, also over a month boundary.
+- **Who has a KPI.** Each person can be switched on or off on the KPI page (owner and HR reviewers), stored in `KpiV2EmployeeSetting`. Without a choice the HRM decides: active full-time staff are on, part-time are off, leaders are on, anything else is unknown. Off: `rated: false`, work counts on the branch. Unknown: `INCOMPLETE`. `Employee.employmentType` in this app is not used.
+- **Separate settings per person.** Changing one leaves the others, the contract and the account alone.
 
   | Setting | Question | Stored in |
   | --- | --- | --- |
-  | KPI enabled | is this person rated? | `KpiV2EmployeeSetting` |
-  | Photo responsible | do they take photos? | `PhotoCheckEmployeeSetting`, the same switch as the Photo checks page |
-  | Station and shift | which station (`barista`, `kitchen`) and shift (`morning` 8-14, `midday` 14-20, `night` 20-8)? | `KpiV2EmployeeAssignment` |
+  | Account active | can they log in? | `Employee.status` |
+  | KPI enabled | are they rated? | `KpiV2EmployeeSetting` |
+  | Photo responsible | do they take photos? | `PhotoCheckEmployeeSetting`, as on the Photo checks page |
+  | Station | which one, when the responsibilities page and the HRM do not say? | `KpiV2EmployeeAssignment.station` |
+  | Test account | leave them out of every result? | `KpiV2EmployeeAssignment.testAccount`; names and emails starting with `test` or `demo` are left out by default |
 
-  Rated but not photo responsible: no named measurements, so the score is `INCOMPLETE` unless they have other personal tasks. Photo responsible but not rated: their photos count on the branch. A station chosen here replaces the HRM's. A chosen shift keeps only the published hours inside it and never adds a shift, so leave and days off still hold. Both affect only tasks whose window has not opened. While v2 is on, the cron job that switches photos on for full-time staff leaves people alone who were switched off by hand.
+  Managers and QC staff are not switched on for photos by cron while v2 is on, and nobody switched off by hand is switched back on.
 - **A task enters only after its due time**, even when it was submitted early.
-- **Closed branch days** are left out. Personal tasks are also left out on leave, holidays, days off, and when the shift covers less than one hour of the window. A night shift belongs to the day it starts.
+- **Closed branch days** are left out. On a person's score, tasks are also left out on leave, holidays, days off, and when the shift covers less than one hour of the window; the branch still needed them.
 - **One mistake, one effect:** a rejected photo sent on time counts as on time and lowers quality only. A problem reported again while the first report is open is one violation.
-- **Waiting for QC** is neither approved nor rejected.
-- **HR notes are not in v2**, so the HR system can use them without counting them twice.
+- **Waiting for QC** is neither approved nor rejected, and never lowers a score. It only holds a final number while too few checks are reviewed.
+- **A violation** reaches a person only through their station, during their published shift, or when their responsibility was approved in the issue (`employee_error`); then it is theirs alone. The station is read from the wording of the question; unknown stays with the branch.
+- **HR notes** count once, in `individual`. Violations are never read from notes, and notes never from violations.
 - **Critical violations** are listed in `criticalAlerts` whatever the score is.
 
 ## Formula
@@ -36,17 +41,20 @@ Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads th
 
 A photo is 100 when QC approves it and 0 when QC rejects it. The AI score is not used. An inspection takes its weighted answers. A component below its minimum is left out and its weight is shared by the others.
 
-Each person's score is made of parts. Every part uses the table above on its own tasks, and all parts are needed: with one missing there is no number and the result is `INCOMPLETE`, never zero. Shares are percentages of what each person was given, so the number of photos sent does not matter.
+The company, each branch, shift and station use this table on their own tasks. Each person's score is made of parts:
 
-| Person | Part | Weight | Measure |
-| --- | --- | --- | --- |
-| Staff | `personal` | 60 | tasks named to them |
-| | `branchOnShift` | 40 | shared tasks whose window overlaps their shift by an hour or more, and issues opened during it. Issues assigned to them count in `personal` only |
-| Leader | `branchQuality` | 50 | shared branch tasks on the days they were responsible |
-| | `admin` | 30 | their own administrative tasks |
-| | `teamFollowUp` | 20 | their team's named tasks and the branch's issues on those days |
+| Person | Part | Weight | Measure | Minimum |
+| --- | --- | --- | --- | --- |
+| Staff | `individual` | 40 | average HR note of the month | 3 notes |
+| | `ownTasks` | 30 | own tasks sent on time / required | 10 tasks |
+| | `stationQuality` | 30 | their station during their shifts: reviewed quality 70, violations resolved in time 30 | 10 reviewed |
+| Leader | `branchQuality` | 50 | reviewed quality of the branch on the days they were responsible | 10 reviewed |
+| | `teamFollowUp` | 30 | tasks with a named owner 50, tasks done on time 50 | 10 tasks |
+| | `correctiveActions` | 20 | violations resolved in time | 3; below that the weight is shared, so no violations is not a shortfall |
 
-The staff weights are the owner's. The leader parts are the owner's; their weights, the task difficulty and the minimums are a proposal.
+A part below its minimum leaves the whole score empty, never zero, and `gaps` names why: `PERIOD_RUNNING`, `NO_PUBLISHED_SHIFT`, `DUTY_UNKNOWN`, `FEW_TASKS`, `FEW_REVIEWED`, `AWAITING_REVIEW`, `FEW_HR_NOTES`, `STATION_UNKNOWN`, `NO_RESPONSIBILITY_PERIOD`, `KPI_UNDECIDED`, `SOURCE_UNAVAILABLE`, `HRM_NOT_LINKED`. The page shows these as Insufficient Data. Photos a manager sends are not part of their score.
+
+The part weights are the owner's. The splits inside `stationQuality` and `teamFollowUp`, the minimums and the task difficulty are a proposal. How attendance and training enter `individual` is still open with the HRM side.
 
 **Start:** 1/1/2027. Earlier months are neither calculated nor stored.
 
@@ -75,10 +83,10 @@ Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in 
 | `reasonCode` | see below |
 | `rated` | `false` when KPI is off for the person: `score` is `null` and `reasonCode` is `NO_TASKS` |
 | `weights` | weight of each part of `score`, or `null` |
-| `quality.personal` | the person's own tasks (staff) |
-| `quality.branchOnShift` | shared branch work during their shifts, the other part of `score` |
-| `quality.leader` | the leader's own administrative tasks |
-| `quality.branchQuality`, `quality.teamFollowUp` | the other two parts of a leader's score |
+| `quality.individual`, `quality.personal`, `quality.station` | the three parts of a staff score |
+| `quality.branchQuality`, `quality.teamFollowUp`, `quality.correctiveActions` | the three parts of a leader's score |
+| `quality.leader` | the leader's whole score |
+| `insufficientData` | the reasons behind a missing number, see `gaps` above |
 | `quality.branch` | the whole branch month, for context. Not used in the person's score |
 | `comparison` | v1 score (`legacy`) next to v2 (`current`) |
 | `responsibilityPeriods` | leaders: branch result for their own dates only. `startUnknown`: the HRM has no start date, so it counts from the start of the period |
@@ -97,7 +105,7 @@ Each quality block has `score`, `status` (same values as `scoreStatus`), `reason
 | `SOURCE_UNAVAILABLE` | HRM did not answer and there is no earlier result (also HTTP 503 when v2 is off) |
 | `HRM_NOT_LINKED` | the HRM is not connected yet |
 
-When the HRM is down, results already stored stay as they are and `dataThrough` stops moving.
+When the HRM is down or its settings are lost, results already stored stay as they are and `dataThrough` stops moving.
 
 While a month runs, its row is replaced. After it ends, every revision is kept, so a late review or a formula change can be traced. Cron recalculates this month and last month hourly.
 
@@ -124,13 +132,17 @@ API v1 is for display and comparison only.
 
 An HRM id that equals an id here needs no link. Until a branch is linked, its results stay `INCOMPLETE`.
 
+`shiftOccurrenceId` on a day is stored with the task owner. At most 31 days a call, so the eve of the month is read apart.
+
 Optional fields per employee, asked for on 30/12/2026 and unknown until the HRM sends them: `employmentType` (`full_time`, `part_time`; any other value is unknown), `active`, `jobTitle` or `jobTitleKey`, `station`. A day can carry its own `station`.
 
 ## Before switching on
 
 1. The owner approves the formula, the minimums, and the leader weights.
 2. `HRM_DUTY_API_URL` and `HRM_DUTY_API_KEY` are set, ids are linked, and leave and closures are checked on real days.
-3. `prisma/migrations/0030_kpi_v2_results.sql` and `0031_kpi_v2_assignment.sql` are applied. They only add four tables.
+3. `prisma/migrations/0030_kpi_v2_results.sql`, `0031_kpi_v2_assignment.sql` and `0032_ops_responsibilities.sql` are applied. They only add tables and columns.
 4. `KPI_V2_ENABLED=1` is set, on staging first.
 
 To switch off, remove `KPI_V2_ENABLED`. The KPI page and v1 go back to how they are today.
+
+The last sync, its state and counts are in `QcAppConfig` under `hrm_sync:v1` and shown at the top of the KPI page.

@@ -748,6 +748,8 @@ model KpiV2TaskOwner {
   day              String
   employeeId       String
   assignedAt       DateTime
+  /// The HRM shift it was assigned for, when the HRM sends one.
+  shiftId          String?
 
   @@index([day])
 }
@@ -760,15 +762,46 @@ model KpiV2EmployeeSetting {
   updatedAt   DateTime @updatedAt
 }
 
-/// Station and shift one person is responsible for. Null: the HRM decides. Says nothing about being rated.
+/// The station one person works at, and whether the account is a test one. Says nothing about being rated.
 model KpiV2EmployeeAssignment {
   employeeId  String   @id
-  /// barista | kitchen
+  /// barista | kitchen. Null: the HRM decides.
   station     String?
-  /// morning | midday | night
-  shift       String?
+  /// Null: decided by the name of the account.
+  testAccount Boolean?
   updatedById String
   updatedAt   DateTime @updatedAt
+}
+
+/// Who answers for a station in a branch, for the whole day or one shift.
+model KpiV2Responsibility {
+  id                   String   @id @default(cuid())
+  branchId             String
+  /// barista | kitchen
+  station              String
+  /// all | morning | evening
+  shift                String
+  primaryEmployeeId    String
+  substituteEmployeeId String?
+  updatedById          String
+  updatedAt            DateTime @updatedAt
+
+  @@unique([branchId, station, shift])
+}
+
+/// A task that went to somebody other than the person first responsible. Never edited or deleted.
+model KpiV2TaskTransfer {
+  id               String   @id @default(cuid())
+  taskOccurrenceId String
+  day              String
+  branchId         String
+  station          String?
+  fromEmployeeId   String
+  toEmployeeId     String?
+  reason           String
+  createdAt        DateTime
+
+  @@index([branchId, day])
 }
 
 /// Unlimited HR 0–10 notes. Average in a period feeds the `hr_notes` KPI component.

@@ -4,7 +4,8 @@ import { authOptions } from '@/lib/auth';
 import { normalizeUserRole } from '@/lib/formVisibility';
 import { prisma } from '@/lib/prisma';
 import { isQcReviewerUser } from '@/lib/qc-reviewer';
-import { computeAndStoreEmployeeKpi, resolveKpiPeriod } from '@/lib/kpi-compute';
+import { computeAndStoreEmployeeKpi, monthPeriodKey, resolveKpiPeriod } from '@/lib/kpi-compute';
+import { isKpiV2Enabled, readKpiV2Results } from '@/lib/kpi-v2-data';
 import { DashboardHomeContent } from '@/components/dashboard/DashboardHomeContent';
 import { staffLandsOnPhotoChecks } from '@/lib/dashboard-nav-config';
 
@@ -48,12 +49,17 @@ export default async function DashboardHome() {
       }
       if (row?.employee?.id) {
         try {
-          const { periodKey } = resolveKpiPeriod('day');
-          const explanation = await computeAndStoreEmployeeKpi(prisma, row.employee.id, periodKey);
-          kpiScore =
-            explanation.individualScorePublished === false
-              ? explanation.displayTotal ?? null
-              : explanation.total;
+          if (isKpiV2Enabled()) {
+            const [own] = await readKpiV2Results(prisma, { period: monthPeriodKey(), subjectId: row.employee.id });
+            kpiScore = own?.score ?? own?.preliminaryScore ?? null;
+          } else {
+            const { periodKey } = resolveKpiPeriod('day');
+            const explanation = await computeAndStoreEmployeeKpi(prisma, row.employee.id, periodKey);
+            kpiScore =
+              explanation.individualScorePublished === false
+                ? explanation.displayTotal ?? null
+                : explanation.total;
+          }
         } catch {
           // Home still loads if KPI scoring blips.
         }

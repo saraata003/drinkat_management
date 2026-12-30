@@ -248,6 +248,8 @@ export async function enableFullTimePhotoOps(
   let enabled = 0;
   for (const emp of candidates) {
     if (enabled >= limit) break;
+    // A manager answers for the branch, not for taking its photos.
+    if (keepManualOff && emp.role !== 'staff') continue;
     if (!employeeEligibleForDefaultPhotoOps(emp)) continue;
     await prisma.photoCheckEmployeeSetting.upsert({
       where: { employeeId: emp.id },

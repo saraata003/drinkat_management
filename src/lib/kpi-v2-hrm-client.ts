@@ -47,6 +47,9 @@ type HrmDutyResponse = {
       overnight?: boolean;
       /** This day's station, when it differs. */
       station?: string | null;
+      /** Stable per person and day. `shiftId` is only the template's, so it is second choice. */
+      shiftOccurrenceId?: string | null;
+      shiftId?: string | null;
     }[];
   }[];
   branches: { branchId: string; days: { date: string; open: boolean | null }[] }[];
@@ -102,14 +105,20 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
         jobGroup: stationOf(d.station ?? e.station, e.jobTitleKey ?? e.jobTitle),
         shiftStartAt: ammanInstant(d.date, d.shiftStart),
         shiftEndAt: ammanInstant(d.date, d.shiftEnd, endsNextDay ? 1 : 0),
+        shiftId: d.shiftOccurrenceId ?? d.shiftId ?? undefined,
       });
     }
   }
+  const staffed = new Set(employeeDays.filter((d) => d.status === 'working').map((d) => `${d.branchId}:${d.day}`));
   const branchDays: BranchDay[] = [];
   for (const b of body.branches) {
     const branchId = ids.branches[b.branchId];
     if (!branchId) continue;
-    for (const d of b.days) if (typeof d.open === 'boolean') branchDays.push({ branchId, day: d.date, open: d.open });
+    for (const d of b.days) {
+      // The HRM often has no opening calendar. Somebody published on duty there means it was open.
+      const open = d.open ?? (staffed.has(`${branchId}:${d.date}`) ? true : null);
+      if (open !== null) branchDays.push({ branchId, day: d.date, open });
+    }
   }
   const responsibilityPeriods: ResponsibilityPeriod[] = [];
   for (const r of body.responsibilities) {
@@ -197,11 +206,69 @@ export async function loadHrmIdMap(prisma: PrismaClient): Promise<HrmIdMap> {
   };
 }
 
+/** QcAppConfig row with the state of the HRM link. Counts only: no names, no key. */
+export const HRM_SYNC_KEY = 'hrm_sync:v1';
+
+export type HrmSync = {
+  state: DutySnapshot['state'];
+  lastAttemptAt: string;
+  lastSuccessAt: string | null;
+  from: string;
+  to: string;
+  /** From the last good answer. */
+  counts: {
+    people: number;
+    linkedPeople: number;
+    branches: number;
+    linkedBranches: number;
+    onDutyDays: number;
+    withEmploymentType: number;
+    withStation: number;
+    withShiftId: number;
+  } | null;
+};
+
+export async function readHrmSync(prisma: PrismaClient): Promise<HrmSync | null> {
+  const row = await prisma.qcAppConfig.findUnique({ where: { key: HRM_SYNC_KEY } });
+  try {
+    return row ? (JSON.parse(row.value) as HrmSync) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `record` keeps the outcome for the status card. A failed read never erases the last good one. */
 export async function loadDutySnapshot(
   prisma: PrismaClient,
-  days: { from: string; to: string }
+  days: { from: string; to: string },
+  record = false
 ): Promise<DutySnapshot> {
   const body = await fetchHrmDuty(days);
-  if (typeof body === 'string') return emptyDuty(body);
-  return toDutySnapshot(body, await loadHrmIdMap(prisma));
+  const failed = typeof body === 'string';
+  const ids = failed ? null : await loadHrmIdMap(prisma);
+  if (record) {
+    const before = await readHrmSync(prisma);
+    const now = new Date().toISOString();
+    const worked = failed ? [] : body.employees.flatMap((e) => e.days.filter((d) => d.status === 'on_duty'));
+    const value = JSON.stringify({
+      state: failed ? body : 'linked',
+      lastAttemptAt: now,
+      lastSuccessAt: failed ? before?.lastSuccessAt ?? null : now,
+      ...days,
+      counts: failed
+        ? before?.counts ?? null
+        : {
+            people: body.employees.length,
+            linkedPeople: body.employees.filter((e) => ids!.employees[e.employeeId]).length,
+            branches: body.branches.length,
+            linkedBranches: body.branches.filter((b) => ids!.branches[b.branchId]).length,
+            onDutyDays: worked.length,
+            withEmploymentType: body.employees.filter((e) => e.employmentType).length,
+            withStation: body.employees.filter((e) => stationOf(e.station, e.jobTitleKey ?? e.jobTitle)).length,
+            withShiftId: worked.filter((d) => d.shiftOccurrenceId ?? d.shiftId).length,
+          },
+    } satisfies HrmSync);
+    await prisma.qcAppConfig.upsert({ where: { key: HRM_SYNC_KEY }, create: { key: HRM_SYNC_KEY, value }, update: { value } });
+  }
+  return failed ? emptyDuty(body) : toDutySnapshot(body, ids!);
 }

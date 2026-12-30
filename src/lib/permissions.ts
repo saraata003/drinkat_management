@@ -332,6 +332,8 @@ export const API_ROUTE_POLICIES: Record<string, RouteAccess> = {
   'escalation-rules': 'owner',
   'kpi/me': 'session',
   'kpi/v2/employees': 'session', // owner or HR reviewer
+  'kpi/v2/responsibilities': 'session', // owner, HR reviewer, or the branch manager
+  'kpi/v2/evidence': 'session', // same view as kpi/v2
   'kpi/v2': 'session', // own result, own branch or organization per role
   'kpi/branch': 'session',
   'kpi/weights': 'owner',
