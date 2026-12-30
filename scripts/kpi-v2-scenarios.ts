@@ -1,11 +1,11 @@
 /**
  * The KPI v2 rules on a real database, for one invented branch and January 2027.
  *   Local:   DATABASE_URL=file:/path/to/copy.db npx tsx scripts/kpi-v2-scenarios.ts
- *   Staging: npx tsx scripts/kpi-v2-scenarios.ts --staging
+ *   Staging: NODE_USE_ENV_PROXY=1 npx tsx scripts/kpi-v2-scenarios.ts --staging
+ *            (needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN; add --clean to remove its rows afterwards)
  * Replaces only its own `kpitest-` rows. Shifts are made up here: nothing is read from the HRM.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 import { PrismaD1 } from '@prisma/adapter-d1';
 import { computeAndStoreKpiV2, readKpiV2Results } from '../src/lib/kpi-v2-data';
@@ -51,6 +51,37 @@ const SHARED_TYPES = [
   ['table_cleaning', 'barista'],
 ] as const;
 
+/** The staging D1 through Cloudflare's REST API: only the calls that the Prisma adapter makes. */
+function stagingD1OverHttp() {
+  const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token } = process.env;
+  if (!account || !token) throw new Error('CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are needed');
+  const send = async (sql: string, params: unknown[]) => {
+    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/d1/database/${STAGING_D1_ID}/raw`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sql, params }),
+    });
+    const body = (await res.json()) as {
+      success: boolean;
+      errors: { message: string }[];
+      result: { results: { columns: string[]; rows: unknown[][] }; meta: Record<string, unknown> }[];
+    };
+    if (!body.success) throw new Error(`D1 ${res.status}: ${body.errors.map((e) => e.message).join('; ')}`);
+    return body.result[0];
+  };
+  return {
+    prepare: (sql: string) => ({
+      bind: (...params: unknown[]) => ({
+        run: async () => ({ success: true, results: [], meta: (await send(sql, params)).meta }),
+        raw: async () => {
+          const { results } = await send(sql, params);
+          return [results.columns, ...results.rows];
+        },
+      }),
+    }),
+  };
+}
+
 async function open() {
   if (!process.argv.includes('--staging')) {
     if (!process.env.DATABASE_URL?.startsWith('file:')) throw new Error('DATABASE_URL must be a local file');
@@ -59,9 +90,7 @@ async function open() {
   const config = 'wrangler.seed-d1-staging.jsonc';
   const raw = readFileSync(config, 'utf8');
   if (!raw.includes(STAGING_D1_ID) || (raw.match(/database_id/g) ?? []).length !== 1) throw new Error('REFUSED: not staging');
-  const { getPlatformProxy } = await import('wrangler');
-  const { env, dispose } = await getPlatformProxy({ configPath: config, remoteBindings: true });
-  return { prisma: new PrismaClient({ adapter: new PrismaD1(env.DB as never) }), close: dispose };
+  return { prisma: new PrismaClient({ adapter: new PrismaD1(stagingD1OverHttp() as never) }), close: async () => {} };
 }
 
 /** D1 takes at most 100 parameters a query. */

@@ -1,6 +1,6 @@
 # KPI v2
 
-Separate results for branches, employees and leaders. Formula version `2027.3`. The owner approved the rules for staging on 30/12/2026. Nothing here is live: v2 stays off until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
+Separate results for branches, employees and leaders. Formula version `2027.3`. The owner approved the rules for staging on 30/12/2026. Staging runs it since that day, with invented people only. Production does not: v2 stays off there until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
 
 Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads the HRM), `kpi-v2-duty.ts` (duty data the rules use), `kpi-v2-data.ts` (loading and storage), `kpi-v2-hrm-feed.ts` (response for the HRM). Tests: `npm run verify:kpi-v2`, and `scripts/kpi-v2-scenarios.ts` against a real database (local copy or staging).
 
