@@ -4,7 +4,7 @@ import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { parseTemplateFields } from '@/lib/formTemplate';
 import { kpiPeriodInstantBounds, KPI_ROSTER_ROLES, monthPeriodKey, photoPeriodKeysForKpi } from '@/lib/kpi-compute';
 import { answerQualityParts } from '@/lib/kpi-engine';
-import type { DutyPerson, DutySnapshot } from '@/lib/kpi-v2-duty';
+import { applyAssignments, type DutyPerson, type DutySnapshot } from '@/lib/kpi-v2-duty';
 import { loadDutySnapshot } from '@/lib/kpi-v2-hrm-client';
 import {
   classifyTaskScope,
@@ -378,13 +378,16 @@ export async function assignTaskOwners(prisma: PrismaClient, input: KpiV2Input):
     (o) => o.scope === 'branch' && EMPLOYEE_PHOTO_CODES.includes(o.typeCode) && o.windowStartAt > input.asOf
   );
   if (!upcoming.length) return 0;
+  const assignments = await prisma.kpiV2EmployeeAssignment.findMany({
+    select: { employeeId: true, station: true, shift: true },
+  });
   const rows = await prisma.photoCheckTask.findMany({
     where: {
       periodKey: { gte: input.periodStart, lte: input.periodEnd },
       windowStartAt: { gt: input.asOf },
       status: { in: OPEN },
       type: { code: { in: [...EMPLOYEE_PHOTO_CODES] } },
-      assignee: { role: 'staff', status: 'active' },
+      assignee: { role: 'staff', status: 'active', photoCheckSetting: { required: true } },
     },
     select: { scheduleId: true, branchId: true, periodKey: true, assigneeEmployeeId: true },
   });
@@ -401,7 +404,7 @@ export async function assignTaskOwners(prisma: PrismaClient, input: KpiV2Input):
     if (upcomingIds.has(id)) continue;
     load.set(employeeId, (load.get(employeeId) ?? 0) + taskDifficulty(typeCode.get(id) ?? ''));
   }
-  const next = distributeEmployeeTasks(upcoming, input.duty, { eligible, current, load, kpi: input.kpi });
+  const next = distributeEmployeeTasks(upcoming, applyAssignments(input.duty, assignments), { eligible, current, load, kpi: input.kpi });
   let changed = 0;
   for (const o of upcoming) {
     const id = o.taskOccurrenceId;

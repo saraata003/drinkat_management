@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PrismaClient } from '@prisma/client';
-import { emptyDuty, type DutyDay, type DutySnapshot } from '../src/lib/kpi-v2-duty';
+import { applyAssignments, emptyDuty, type DutyDay, type DutySnapshot } from '../src/lib/kpi-v2-duty';
 import {
   classifyTaskScope,
   computeKpiV2,
@@ -413,6 +413,20 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   assert.ok(Math.abs(loadOf(half, 'e1') / loadOf(half, 'e2') - 2) < 0.1, 'half the hours, half the load');
   const cook = distributeEmployeeTasks(jobs, linked({ employeeDays: DAYS.map((d) => works('e1', d, { jobGroup: 'kitchen' })) }));
   assert.equal(cook.size, 0, 'no barista on shift: the task stays with the branch');
+
+  // The station and shift chosen here narrow the published shift, and never add one.
+  const place = (station: string | null, shift: string | null, day = works('e1', '2027-01-05', { jobGroup: 'kitchen' })) =>
+    applyAssignments(linked({ employeeDays: [day] }), [{ employeeId: 'e1', station, shift }]).employeeDays;
+  const long = { shiftStartAt: at('2027-01-05', '10:00'), shiftEndAt: at('2027-01-05', '22:00') };
+  const hoursOf = (shift: string) =>
+    place(null, shift, works('e1', '2027-01-05', long)).map((d) => (d.shiftEndAt!.getTime() - d.shiftStartAt!.getTime()) / 3_600_000);
+  assert.equal(place('barista', null)[0].jobGroup, 'barista', 'the choice here wins');
+  assert.equal(place(null, null)[0].jobGroup, 'kitchen', 'no choice: the HRM decides');
+  assert.deepEqual([hoursOf('morning'), hoursOf('midday'), hoursOf('night')], [[4], [6], [2]]);
+  const late = works('e1', '2027-01-05', { shiftStartAt: at('2027-01-05', '01:00'), shiftEndAt: at('2027-01-05', '06:00') });
+  assert.equal(place(null, 'night', late).length, 1, 'after midnight belongs to the night before');
+  assert.equal(place(null, 'midday', late).length, 0);
+  assert.equal(place('barista', 'morning', { employeeId: 'e1', day: '2027-01-05', status: 'leave' })[0].status, 'leave');
   assert.deepEqual(
     [
       stationOf('barista', 'kitchenSpecialist'),
@@ -668,6 +682,7 @@ async function hrmTests() {
           ['e1', 'e2'].map((assigneeEmployeeId) => ({ scheduleId: 's', branchId: 'A', periodKey: dayOf(n), assigneeEmployeeId }))
         ),
     },
+    kpiV2EmployeeAssignment: { findMany: async () => [] },
     kpiV2TaskOwner: {
       upsert: async ({ create }: { create: { taskOccurrenceId: string; employeeId: string } }) =>
         stored.set(create.taskOccurrenceId, create.employeeId),
@@ -703,6 +718,7 @@ async function outageTest() {
     photoCheckTask: { ...none, groupBy: async () => [] },
     kpiV2TaskOwner: none,
     kpiV2EmployeeSetting: none,
+    kpiV2EmployeeAssignment: none,
     kpiV2Result: {
       findMany: async () => [{ resultId: 'branch:A:2027-01' }],
       findFirst: async () => null,

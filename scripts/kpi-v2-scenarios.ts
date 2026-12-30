@@ -25,6 +25,9 @@ type Person = {
   shift?: [string, string];
   onLeave?: boolean;
   kpiSwitch?: boolean;
+  noPhotos?: boolean;
+  station?: string;
+  chosenShift?: string;
   status?: string;
 };
 const barista = { station: 'barista' };
@@ -37,6 +40,9 @@ const STAFF: Person[] = [
   { key: 'switchedOff', name: 'اختبار: فل تايم أوقف له الـKPI', hrm: { employmentType: 'full_time', ...barista }, kpiSwitch: false },
   { key: 'leave', name: 'اختبار: فل تايم بإجازة', hrm: { employmentType: 'full_time', ...barista }, onLeave: true },
   { key: 'unknown', name: 'اختبار: نوع دوامه غير معروف', hrm: { ...barista } },
+  { key: 'noPhoto', name: 'اختبار: يُقيَّم وغير مسؤول عن التصوير', hrm: { employmentType: 'full_time', ...barista }, noPhotos: true },
+  { key: 'moved', name: 'اختبار: محطته مطبخ باختيارك', hrm: { employmentType: 'full_time', ...barista }, station: 'kitchen' },
+  { key: 'midday', name: 'اختبار: شفته ظهر باختيارك', hrm: { employmentType: 'full_time', ...barista }, chosenShift: 'midday' },
   { key: 'stoppedHr', name: 'اختبار: معطّل في الـHR', hrm: { employmentType: 'full_time', active: false, ...barista } },
   { key: 'stoppedApp', name: 'اختبار: حسابه متوقف', hrm: { employmentType: 'full_time', ...barista }, status: 'terminated' },
 ];
@@ -102,6 +108,7 @@ async function reset(prisma: PrismaClient) {
   await prisma.kpiV2TaskOwner.deleteMany({ where: { taskOccurrenceId: { startsWith: `photo:${BRANCH}:` } } });
   await prisma.kpiV2Result.deleteMany({ where: { branchId: BRANCH } });
   await prisma.kpiV2EmployeeSetting.deleteMany({ where: { employeeId: mine } });
+  await prisma.kpiV2EmployeeAssignment.deleteMany({ where: { employeeId: mine } });
   await prisma.photoCheckSubmission.deleteMany({ where: { branchId: BRANCH } });
   await prisma.photoCheckTask.deleteMany({ where: { branchId: BRANCH } });
   await prisma.photoCheckSchedule.deleteMany({ where: { id: mine } });
@@ -121,6 +128,12 @@ async function seed(prisma: PrismaClient) {
   await person('manager', 'اختبار: مدير الفرع', 'manager');
   for (const p of STAFF) {
     await person(p.key, p.name, 'staff', p.status);
+    await prisma.photoCheckEmployeeSetting.create({ data: { employeeId: id(p.key), required: !p.noPhotos, updatedById: 'kpitest' } });
+    if (p.station || p.chosenShift) {
+      await prisma.kpiV2EmployeeAssignment.create({
+        data: { employeeId: id(p.key), station: p.station, shift: p.chosenShift, updatedById: 'kpitest' },
+      });
+    }
     if (p.kpiSwitch === undefined) continue;
     await prisma.kpiV2EmployeeSetting.create({ data: { employeeId: id(p.key), enabled: p.kpiSwitch, updatedById: 'kpitest' } });
   }
@@ -247,11 +260,17 @@ async function main() {
     const load = (key: string) => mine(key).reduce((n, o) => n + taskDifficulty(o.code), 0);
     check('كل مهمة قياس إلها صاحب واحد', () => assert.equal(owners.length, 4 * 31));
     check('المهام فقط للمفعّلين والموجودين بالدوام', () =>
-      assert.deepEqual(new Set(owners.map((o) => o.by)), new Set(['full1', 'full2', 'cook', 'chosen'])));
+      assert.deepEqual(new Set(owners.map((o) => o.by)), new Set(['full1', 'full2', 'cook', 'chosen', 'moved'])));
     check('كل واحد ضمن محطته', () => {
-      assert.ok(mine('cook').every((o) => o.code === 'grill_temperature_check') && mine('cook').length === 31);
+      assert.ok(['cook', 'moved'].every((k) => mine(k).every((o) => o.code === 'grill_temperature_check')));
       assert.ok(['full1', 'full2', 'chosen'].every((k) => mine(k).every((o) => o.code !== 'grill_temperature_check')));
     });
+    check('المحطة المختارة هنا تغلب محطة الـHR', () => {
+      assert.equal(mine('cook').length + mine('moved').length, 31);
+      assert.ok(Math.abs(mine('cook').length - mine('moved').length) <= 1);
+    });
+    check('الشفت المختار: لا مهام خارج وقته', () => assert.equal(mine('midday').length, 0));
+    check('غير مسؤول عن التصوير: لا مهام قياس له', () => assert.equal(mine('noPhoto').length, 0));
     check('نفس الدوام نفس الحمل، ونصف الدوام نصف الحمل', () => {
       assert.ok(Math.abs(load('full1') - load('full2')) <= 2);
       assert.ok(Math.abs(load('full1') / load('chosen') - 2) < 0.2);
@@ -315,6 +334,8 @@ async function main() {
       assert.equal(get('full1').counts.required, mine('full1').filter((o) => o.day !== '2027-01-31' && !covered.has(o)).length));
     check('بدون مهام شخصية: غير مكتملة وليست صفرًا', () =>
       assert.deepEqual([get('leave').score, get('leave').preliminaryScore, get('leave').reasonCode], [null, null, 'INCOMPLETE']));
+    check('يُقيَّم وغير مسؤول عن التصوير: يبقى خاضعًا للتقييم ونتيجته غير مكتملة', () =>
+      assert.deepEqual([get('noPhoto').rated, get('noPhoto').score, get('noPhoto').reasonCode], [true, null, 'INCOMPLETE']));
     check('إيقاف KPI والبارت تايم والمعطّل في الـHR: بدون تقييم', () => {
       for (const key of ['switchedOff', 'part', 'stoppedHr']) assert.deepEqual([get(key).rated, get(key).score], [false, null]);
     });

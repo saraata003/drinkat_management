@@ -36,13 +36,25 @@ const TEXT = {
       admin: 'المهام الإدارية',
       teamFollowUp: 'متابعة الفريق',
     },
-    settings: 'تشغيل KPI لكل موظف',
-    settingsNote: 'لا يغيّر العقد أو الحساب أو مهام الصور. بدون اختيار منك، يعتمد على نوع الدوام في الـHR.',
-    states: { on: 'مفعّل', off: 'متوقف', unknown: 'غير محدد في الـHR' },
+    settings: 'إعدادات الموظفين',
+    settingsNote: 'ثلاثة إعدادات منفصلة، تغيير واحد لا يغيّر الباقي ولا يمس العقد أو الحساب. المحطة والشفت يُطبقان على المهام التي لم يبدأ وقتها.',
+    kpi: 'يخضع للتقييم',
+    photo: 'مسؤول عن التصوير',
+    station: 'المحطة',
+    shift: 'الشفت',
+    stations: { barista: 'باريستا', kitchen: 'مطبخ' },
+    shifts: { morning: 'صباح', midday: 'ظهر', night: 'ليل' },
+    times: { morning: '8:00 – 14:00', midday: '14:00 – 20:00', night: '20:00 – 8:00' },
+    stationByHrm: 'حسب الـHR',
+    shiftByHrm: 'حسب الشفت المنشور',
+    yes: 'نعم',
+    no: 'لا',
+    states: { on: 'نعم', off: 'لا', unknown: 'غير محدد في الـHR' },
     byHand: 'اختيارك',
     byHrm: 'حسب الـHR',
     reset: 'رجّعه حسب الـHR',
-    noPhotos: 'مهام الصور مطفية عنده، فلن تصله مهام شخصية',
+    kpiNoPhoto: 'لن تصله مهام قياس بالصور. إذا ما كان عنده مهام شخصية ثانية، تبقى نتيجته غير مكتملة.',
+    photoNoKpi: 'يصوّر بدون تقييم شخصي، وعمله يُحسب على الفرع.',
     saveError: 'لم يُحفظ التغيير. حاول مرة ثانية.',
     components: {
       on_time_execution: 'التنفيذ بالموعد',
@@ -101,13 +113,25 @@ const TEXT = {
       admin: 'Administrative tasks',
       teamFollowUp: 'Team follow-up',
     },
-    settings: 'KPI for each person',
-    settingsNote: 'Does not change their contract, account or photo tasks. Without your choice, the HR system decides.',
-    states: { on: 'On', off: 'Off', unknown: 'Not set in HR' },
+    settings: 'Employee settings',
+    settingsNote: 'Three separate settings. Changing one leaves the others, the contract and the account alone. Station and shift apply to tasks whose time has not started.',
+    kpi: 'Has a KPI',
+    photo: 'Takes photos',
+    station: 'Station',
+    shift: 'Shift',
+    stations: { barista: 'Barista', kitchen: 'Kitchen' },
+    shifts: { morning: 'Morning', midday: 'Midday', night: 'Night' },
+    times: { morning: '8:00 – 14:00', midday: '14:00 – 20:00', night: '20:00 – 8:00' },
+    stationByHrm: 'From HR',
+    shiftByHrm: 'Published shift',
+    yes: 'Yes',
+    no: 'No',
+    states: { on: 'Yes', off: 'No', unknown: 'Not set in HR' },
     byHand: 'Your choice',
     byHrm: 'From HR',
     reset: 'Use HR setting',
-    noPhotos: 'Photo tasks are off, so no personal tasks will arrive',
+    kpiNoPhoto: 'Gets no photo measurements. Without other personal tasks the result stays incomplete.',
+    photoNoKpi: 'Takes photos without a personal score. The work counts on the branch.',
     saveError: 'The change was not saved. Try again.',
     components: {
       on_time_execution: 'Done on time',
@@ -268,7 +292,7 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
                 );
               })
             : null}
-          {data?.view === 'organization' ? <KpiSwitches /> : null}
+          {data?.view === 'organization' ? <EmployeeSettings /> : null}
         </>
       )}
     </div>
@@ -282,40 +306,108 @@ type Person = {
   kpi: 'on' | 'off' | 'unknown';
   source: 'manual' | 'hrm';
   photoTasks: boolean;
+  leader: boolean;
+  station: 'barista' | 'kitchen' | null;
+  shift: 'morning' | 'midday' | 'night' | null;
 };
 
+function Switch({ label, on, disabled, onChange }: { label: string; on: boolean; disabled: boolean; onChange: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onChange}
+      className="flex h-11 w-14 shrink-0 items-center touch-manipulation disabled:opacity-50"
+    >
+      <span
+        className={`flex h-8 w-14 items-center rounded-full p-1 ${
+          on ? 'justify-end bg-green-600' : 'justify-start bg-gray-300 dark:bg-ios-dark-fill'
+        }`}
+      >
+        <span className="h-6 w-6 rounded-full bg-white shadow-sm" />
+      </span>
+    </button>
+  );
+}
+
+function Choice({
+  label,
+  value,
+  fallback,
+  options,
+  disabled,
+  onChange,
+}: {
+  label: string;
+  value: string | null;
+  fallback: string;
+  options: [string, string][];
+  disabled: boolean;
+  onChange: (value: string | null) => void;
+}) {
+  return (
+    <label className="block min-w-0">
+      <span className="mb-1 block text-sm font-semibold text-app-primary">{label}</span>
+      <select
+        value={value ?? ''}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value || null)}
+        className="min-h-12 w-full rounded-xl border border-gray-200 bg-white px-3 text-base text-app-primary disabled:opacity-50 dark:border-ios-dark-separator dark:bg-ios-dark-elevated"
+      >
+        <option value="">{fallback}</option>
+        {options.map(([key, text]) => (
+          <option key={key} value={key}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 /** Shown only to people the API lets in: the owner and HR reviewers. */
-function KpiSwitches() {
+function EmployeeSettings() {
   const { locale } = useLanguage();
   const t = TEXT[locale];
   const [people, setPeople] = useState<Person[]>([]);
-  const [busy, setBusy] = useState<string | null>(null);
+  const [canEditPhotos, setCanEditPhotos] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
   const load = () =>
     fetch('/api/kpi/v2/employees', { credentials: 'include', cache: 'no-store' })
-      .then(async (r) => setPeople(r.ok ? ((await r.json()) as { employees: Person[] }).employees : []))
+      .then(async (r) => {
+        const body = r.ok ? ((await r.json()) as { employees: Person[]; canEditPhotos: boolean }) : null;
+        setPeople(body?.employees ?? []);
+        setCanEditPhotos(body?.canEditPhotos ?? false);
+      })
       .catch(() => setPeople([]));
   useEffect(() => {
     void load();
   }, []);
 
-  async function save(employeeId: string, enabled: boolean | null) {
-    setBusy(employeeId);
+  async function send(url: string, method: 'PUT' | 'POST', body: object) {
+    setBusy(true);
     setFailed(false);
-    const ok = await fetch('/api/kpi/v2/employees', {
-      method: 'PUT',
+    const ok = await fetch(url, {
+      method,
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ employeeId, enabled }),
+      body: JSON.stringify(body),
     }).then(
       (r) => r.ok,
       () => false
     );
     if (ok) await load();
     setFailed(!ok);
-    setBusy(null);
+    setBusy(false);
   }
+  const save = (employeeId: string, change: { enabled?: boolean | null; station?: string | null; shift?: string | null }) =>
+    void send('/api/kpi/v2/employees', 'PUT', { employeeId, ...change });
 
   if (!people.length) return null;
   return (
@@ -328,44 +420,104 @@ function KpiSwitches() {
         </p>
       ) : null}
       <ul className={`divide-y divide-gray-200 dark:divide-ios-dark-separator ${CARD}`}>
-        {people.map((p) => (
-          <li key={p.id} className="flex items-center justify-between gap-3 px-4 py-3">
-            <div className="min-w-0">
-              <p className="truncate font-semibold text-app-primary">{p.name}</p>
-              <p className="text-xs text-app-muted">
-                {p.branchName} · {t.states[p.kpi]} · {p.source === 'manual' ? t.byHand : t.byHrm}
-              </p>
-              {p.kpi === 'on' && !p.photoTasks ? <p className="text-xs text-app-muted">{t.noPhotos}</p> : null}
-              {p.source === 'manual' ? (
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void save(p.id, null)}
-                  className="min-h-11 text-xs font-semibold text-app-primary underline touch-manipulation disabled:opacity-50"
-                >
-                  {t.reset}
-                </button>
-              ) : null}
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={p.kpi === 'on'}
-              aria-label={`KPI · ${p.name}`}
-              disabled={busy !== null}
-              onClick={() => void save(p.id, p.kpi !== 'on')}
-              className="flex h-11 w-14 shrink-0 items-center touch-manipulation disabled:opacity-50"
-            >
-              <span
-                className={`flex h-8 w-14 items-center rounded-full p-1 ${
-                  p.kpi === 'on' ? 'justify-end bg-green-600' : 'justify-start bg-gray-300 dark:bg-ios-dark-fill'
-                }`}
+        {people.map((p) => {
+          const summary = [
+            `${t.kpi}: ${t.states[p.kpi]}`,
+            `${t.photo}: ${p.photoTasks ? t.yes : t.no}`,
+            p.station && t.stations[p.station],
+            p.shift && t.shifts[p.shift],
+          ].filter(Boolean);
+          const hint = p.leader ? null : p.kpi === 'on' && !p.photoTasks ? t.kpiNoPhoto : p.kpi === 'off' && p.photoTasks ? t.photoNoKpi : null;
+          return (
+            <li key={p.id}>
+              <button
+                type="button"
+                aria-expanded={open === p.id}
+                onClick={() => setOpen(open === p.id ? null : p.id)}
+                className="flex min-h-14 w-full items-center justify-between gap-3 px-4 py-3 text-start touch-manipulation"
               >
-                <span className="h-6 w-6 rounded-full bg-white shadow-sm" />
-              </span>
-            </button>
-          </li>
-        ))}
+                <span className="min-w-0">
+                  <span className="block truncate font-semibold text-app-primary">{p.name}</span>
+                  <span className="block text-xs text-app-muted">{p.branchName}</span>
+                  <span className="block text-xs text-app-muted">{summary.join(' · ')}</span>
+                </span>
+                <svg
+                  viewBox="0 0 24 24"
+                  className={`h-5 w-5 shrink-0 text-app-muted ${open === p.id ? 'rotate-180' : ''}`}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  aria-hidden="true"
+                >
+                  <path d="M5 9l7 7 7-7" />
+                </svg>
+              </button>
+              {open === p.id ? (
+                <div className="space-y-3 px-4 pb-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-app-primary">{t.kpi}</p>
+                      <p className="text-xs text-app-muted">
+                        {t.states[p.kpi]} · {p.source === 'manual' ? t.byHand : t.byHrm}
+                      </p>
+                      {p.source === 'manual' ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => save(p.id, { enabled: null })}
+                          className="min-h-11 text-xs font-semibold text-app-primary underline touch-manipulation disabled:opacity-50"
+                        >
+                          {t.reset}
+                        </button>
+                      ) : null}
+                    </div>
+                    <Switch
+                      label={`${t.kpi} · ${p.name}`}
+                      on={p.kpi === 'on'}
+                      disabled={busy}
+                      onChange={() => save(p.id, { enabled: p.kpi !== 'on' })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-sm font-semibold text-app-primary">{t.photo}</p>
+                    <Switch
+                      label={`${t.photo} · ${p.name}`}
+                      on={p.photoTasks}
+                      disabled={busy || !canEditPhotos}
+                      onChange={() =>
+                        void send('/api/photo-ops/employees', 'POST', { employeeId: p.id, required: !p.photoTasks })
+                      }
+                    />
+                  </div>
+                  {p.leader ? null : (
+                    <div className="grid grid-cols-2 gap-3">
+                      <Choice
+                        label={t.station}
+                        value={p.station}
+                        fallback={t.stationByHrm}
+                        options={Object.entries(t.stations)}
+                        disabled={busy}
+                        onChange={(station) => save(p.id, { station })}
+                      />
+                      <Choice
+                        label={t.shift}
+                        value={p.shift}
+                        fallback={t.shiftByHrm}
+                        options={(Object.keys(t.shifts) as (keyof typeof t.shifts)[]).map((k) => [
+                          k,
+                          `${t.shifts[k]} (${t.times[k]})`,
+                        ])}
+                        disabled={busy}
+                        onChange={(shift) => save(p.id, { shift })}
+                      />
+                    </div>
+                  )}
+                  {hint ? <p className="text-xs leading-relaxed text-app-muted">{hint}</p> : null}
+                </div>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

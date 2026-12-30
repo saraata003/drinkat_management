@@ -760,6 +760,17 @@ model KpiV2EmployeeSetting {
   updatedAt   DateTime @updatedAt
 }
 
+/// Station and shift one person is responsible for. Null: the HRM decides. Says nothing about being rated.
+model KpiV2EmployeeAssignment {
+  employeeId  String   @id
+  /// barista | kitchen
+  station     String?
+  /// morning | midday | night
+  shift       String?
+  updatedById String
+  updatedAt   DateTime @updatedAt
+}
+
 /// Unlimited HR 0–10 notes. Average in a period feeds the `hr_notes` KPI component.
 model HrNote {
   id         String   @id @default(cuid())

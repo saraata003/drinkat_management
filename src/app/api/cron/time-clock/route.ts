@@ -19,7 +19,7 @@ import { ensureOfficialPhotoProgram } from '@/lib/photo-ops-program';
 import { sendPhotoCheckRemindersIfDue } from '@/lib/photo-reminders';
 import { purgeExpiredPhotoArchive } from '@/lib/photo-archive';
 import { computeOperationalKpisIfDue } from '@/lib/kpi-compute';
-import { computeKpiV2IfDue } from '@/lib/kpi-v2-data';
+import { computeKpiV2IfDue, isKpiV2Enabled } from '@/lib/kpi-v2-data';
 
 /**
  * Authenticated with CRON_SECRET (query `?secret=` or `Authorization: Bearer`).
@@ -140,7 +140,7 @@ export async function GET(req: Request) {
       const due =
         !genStamp || Date.now() - genStamp.lastRunAt.getTime() >= 12 * 60 * 1000;
       if (due) {
-        await ensureOfficialPhotoProgram(prisma, { enableStaff: true });
+        await ensureOfficialPhotoProgram(prisma, { enableStaff: true, keepManualOff: isKpiV2Enabled() });
         photoGeneration = await generatePhotoCheckTasksForDay(prisma);
         await prisma.appCronWatermark.upsert({
           where: { key: 'photo_generate_min_interval:v1' },

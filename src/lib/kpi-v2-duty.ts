@@ -44,6 +44,38 @@ export function emptyDuty(state: DutySnapshot['state']): DutySnapshot {
   return { state, people: [], employeeDays: [], branchDays: [], responsibilityPeriods: [] };
 }
 
+export const STATIONS = ['barista', 'kitchen'] as const;
+/** The three daily photo windows, Asia/Amman. The night one ends the next morning. */
+export const SHIFTS = { morning: [8, 14], midday: [14, 20], night: [20, 32] } as const;
+export type ShiftKey = keyof typeof SHIFTS;
+export type DutyAssignment = { employeeId: string; station: string | null; shift: string | null };
+
+/**
+ * Duty as it counts for handing out named tasks: the station chosen here replaces the HRM's, and a chosen
+ * shift keeps only the published hours inside it. It narrows a published shift and never adds one, so
+ * leave and days off still hold. Scoring reads the untouched duty.
+ */
+export function applyAssignments(duty: DutySnapshot, assignments: DutyAssignment[]): DutySnapshot {
+  const byId = new Map(assignments.map((a) => [a.employeeId, a]));
+  return {
+    ...duty,
+    employeeDays: duty.employeeDays.flatMap((d) => {
+      const a = byId.get(d.employeeId);
+      if (!a || d.status !== 'working') return [d];
+      const next = a.station ? { ...d, jobGroup: a.station } : d;
+      const hours = SHIFTS[a.shift as ShiftKey];
+      if (!hours || !d.shiftStartAt || !d.shiftEndAt) return [next];
+      const midnight = new Date(`${d.day}T00:00:00+03:00`).getTime();
+      // The day before too: a shift that starts after midnight falls in the night that began the evening before.
+      return [-24, 0].flatMap((shiftBy) => {
+        const from = Math.max(d.shiftStartAt!.getTime(), midnight + (hours[0] + shiftBy) * 3_600_000);
+        const to = Math.min(d.shiftEndAt!.getTime(), midnight + (hours[1] + shiftBy) * 3_600_000);
+        return to > from ? [{ ...next, shiftStartAt: new Date(from), shiftEndAt: new Date(to) }] : [];
+      });
+    }),
+  };
+}
+
 /** Shorter overlaps than this do not make somebody responsible for a task window. */
 export const MIN_SHIFT_OVERLAP_MS = 60 * 60_000;
 

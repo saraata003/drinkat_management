@@ -10,6 +10,15 @@ Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads th
 - **A branch task counts once**, on the branch. The person who did it is recorded in `sharedTasksPerformed`, not scored. Colleagues are untouched.
 - **Automatic distribution:** five per-shift measurements (coffee calibration, shot weight, portafilter dose, water TDS, grill temperature) get one owner. The hourly run picks among active staff whom the app already sends that task to and whose published shift covers at least an hour of the window, and evens out the load. Only staff with KPI on can own one, and their station has to match (`barista` or `kitchen`; the job title is used when the HRM sends no station; unknown falls back to the photo types they are assigned here). Calibration weighs 2 and a single reading 1; the person with the least weight per published hour gets the next task. The owner is stored before the window opens and is then fixed. If the shift changes before that, the owner changes too. With no owner, the task stays with the branch. When a colleague does it first, it counts on the branch and neither helps nor hurts the owner.
 - **Who has a KPI.** Each person can be switched on or off on the KPI page (owner and HR reviewers), stored in `KpiV2EmployeeSetting`. It never touches their contract, account or photo tasks. Without a choice the HRM decides: active full-time staff are on, part-time are off, leaders are on, anything else is unknown. Off: `rated: false`, no named tasks, work counts on the branch. Unknown: `INCOMPLETE`, no named tasks. `Employee.employmentType` in this app is not used.
+- **Three separate settings per person**, all on the KPI page. Changing one leaves the others alone.
+
+  | Setting | Question | Stored in |
+  | --- | --- | --- |
+  | KPI enabled | is this person rated? | `KpiV2EmployeeSetting` |
+  | Photo responsible | do they take photos? | `PhotoCheckEmployeeSetting`, the same switch as the Photo checks page |
+  | Station and shift | which station (`barista`, `kitchen`) and shift (`morning` 8-14, `midday` 14-20, `night` 20-8)? | `KpiV2EmployeeAssignment` |
+
+  Rated but not photo responsible: no named measurements, so the score is `INCOMPLETE` unless they have other personal tasks. Photo responsible but not rated: their photos count on the branch. A station chosen here replaces the HRM's. A chosen shift keeps only the published hours inside it and never adds a shift, so leave and days off still hold. Both affect only tasks whose window has not opened. While v2 is on, the cron job that switches photos on for full-time staff leaves people alone who were switched off by hand.
 - **A task enters only after its due time**, even when it was submitted early.
 - **Closed branch days** are left out. Personal tasks are also left out on leave, holidays, days off, and when the shift covers less than one hour of the window. A night shift belongs to the day it starts.
 - **One mistake, one effect:** a rejected photo sent on time counts as on time and lowers quality only. A problem reported again while the first report is open is one violation.
@@ -121,7 +130,7 @@ Optional fields per employee, asked for on 30/12/2026 and unknown until the HRM 
 
 1. The owner approves the formula, the minimums, and the leader weights.
 2. `HRM_DUTY_API_URL` and `HRM_DUTY_API_KEY` are set, ids are linked, and leave and closures are checked on real days.
-3. `prisma/migrations/0030_kpi_v2_results.sql` is applied. It only adds three tables.
+3. `prisma/migrations/0030_kpi_v2_results.sql` and `0031_kpi_v2_assignment.sql` are applied. They only add four tables.
 4. `KPI_V2_ENABLED=1` is set, on staging first.
 
 To switch off, remove `KPI_V2_ENABLED`. The KPI page and v1 go back to how they are today.
