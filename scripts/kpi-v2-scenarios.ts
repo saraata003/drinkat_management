@@ -87,9 +87,6 @@ async function open() {
     if (!process.env.DATABASE_URL?.startsWith('file:')) throw new Error('DATABASE_URL must be a local file');
     return { prisma: new PrismaClient(), close: async () => {} };
   }
-  const config = 'wrangler.seed-d1-staging.jsonc';
-  const raw = readFileSync(config, 'utf8');
-  if (!raw.includes(STAGING_D1_ID) || (raw.match(/database_id/g) ?? []).length !== 1) throw new Error('REFUSED: not staging');
   return { prisma: new PrismaClient({ adapter: new PrismaD1(stagingD1OverHttp() as never) }), close: async () => {} };
 }
 
