@@ -331,6 +331,7 @@ export const API_ROUTE_POLICIES: Record<string, RouteAccess> = {
   'issues/[id]': 'session',
   'escalation-rules': 'owner',
   'kpi/me': 'session',
+  'kpi/v2/employees': 'session', // owner or HR reviewer
   'kpi/v2': 'session', // own result, own branch or organization per role
   'kpi/branch': 'session',
   'kpi/weights': 'owner',

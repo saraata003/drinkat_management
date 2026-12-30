@@ -13,15 +13,26 @@ import {
 
 export const KPI_V2_API_VERSION = 2;
 /** Change this whenever a rule, weight or minimum changes: it forces a new revision of every result. */
-export const KPI_V2_FORMULA_VERSION = '2027.2-draft';
+export const KPI_V2_FORMULA_VERSION = '2027.3';
 export const KPI_V2_OFFICIAL_FROM = '2027-01-01';
+/** Nothing before this month is calculated or stored. */
+export const isBeforeKpiV2Start = (period: string) => period < KPI_V2_OFFICIAL_FROM.slice(0, 7);
 
-/** Branch formula as specified. Each part of an employee's score, and leaders' own tasks, use it too. */
+/** Branch formula. Every part of a person's score uses it on that part's own tasks. */
 export const KPI_V2_WEIGHTS = { on_time_execution: 50, approved_quality: 30, issue_resolution: 20 } as const;
 export const KPI_V2_MINIMUMS = { on_time_execution: 10, approved_quality: 10, issue_resolution: 3 } as const;
 
-/** Full-time staff: their own tasks, and how the branch did while they were on shift. */
-export const KPI_V2_EMPLOYEE_WEIGHTS = { personal: 60, branch_on_shift: 40 } as const;
+/** Staff: their own named tasks, and the branch while they were on shift. */
+export const KPI_V2_EMPLOYEE_WEIGHTS = { personal: 60, branchOnShift: 40 } as const;
+/**
+ * Leaders, for the dates they were responsible: shared branch work, their own administrative tasks, and
+ * their team's named tasks and branch issues. No task is in two parts, and photos they send do not count.
+ */
+export const KPI_V2_LEADER_WEIGHTS = { branchQuality: 50, admin: 30, teamFollowUp: 20 } as const;
+export type KpiPartKey = keyof typeof KPI_V2_EMPLOYEE_WEIGHTS | keyof typeof KPI_V2_LEADER_WEIGHTS;
+
+/** `unknown`: nobody decided here and the HRM has not said whether the person is full time. */
+export type KpiSwitch = 'on' | 'off' | 'unknown';
 
 export type KpiScope = 'branch' | 'employee' | 'leader';
 export type KpiV2ComponentKey = keyof typeof KPI_V2_WEIGHTS;
@@ -66,6 +77,10 @@ export const EMPLOYEE_PHOTO_CODES: readonly string[] = [
   'grill_temperature_check',
 ];
 
+/** How much one task weighs when sharing them out. Calibration is a whole procedure, the rest one reading. */
+export const TASK_DIFFICULTY: Record<string, number> = { coffee_machine_calibration: 2 };
+export const taskDifficulty = (typeCode: string) => TASK_DIFFICULTY[typeCode] ?? 1;
+
 export type KpiOccurrence = {
   /** Stable: the same task on the same day keeps this id however often results are recalculated. */
   taskOccurrenceId: string;
@@ -86,8 +101,8 @@ export type KpiOccurrence = {
 };
 
 /**
- * Give each per-shift task one named owner among the people whose published shift covers it, spreading
- * the load evenly. Run it before the window opens and store the outcome; a miss without a stored owner
+ * Give each per-shift task one named owner among the people whose published shift covers it and whose
+ * station matches, keeping task difficulty per published hour level. Run it before the window opens and store the outcome; a miss without a stored owner
  * stays a branch miss. An owner already named is kept while they are still on that shift.
  */
 export function distributeEmployeeTasks(
@@ -97,15 +112,21 @@ export function distributeEmployeeTasks(
     /** People the app sent each task to. Without it, anyone on shift in the branch. */
     eligible?: Map<string, Set<string>>;
     current?: Map<string, string>;
-    /** Tasks each person already owns this period. */
+    /** Difficulty each person already owns this period. */
     load?: Map<string, number>;
-    /** Only these people get named tasks. Without it, anyone eligible. */
-    fullTime?: Set<string>;
+    /** Only people switched on get named tasks. Without it, anyone eligible. */
+    kpi?: Map<string, KpiSwitch>;
   } = {}
 ): Map<string, string> {
   const owners = new Map<string, string>();
   if (duty.state !== 'linked') return owners;
   const load = new Map(opts.load);
+  const hours = new Map<string, number>();
+  for (const d of duty.employeeDays) {
+    if (d.status !== 'working' || !d.shiftStartAt || !d.shiftEndAt) continue;
+    const shift = (d.shiftEndAt.getTime() - d.shiftStartAt.getTime()) / 3_600_000;
+    hours.set(d.employeeId, (hours.get(d.employeeId) ?? 0) + shift);
+  }
   const ordered = occurrences
     .filter((o) => o.scope === 'branch' && EMPLOYEE_PHOTO_CODES.includes(o.typeCode))
     .sort(
@@ -113,22 +134,24 @@ export function distributeEmployeeTasks(
         a.windowStartAt.getTime() - b.windowStartAt.getTime() || a.taskOccurrenceId.localeCompare(b.taskOccurrenceId)
     );
   for (const o of ordered) {
+    const weight = taskDifficulty(o.typeCode);
+    const loadAfter = (id: string) => ((load.get(id) ?? 0) + weight) / (hours.get(id) || 1);
     const candidates = duty.employeeDays
       .filter(
         (d) =>
           d.branchId === o.branchId &&
-          (!opts.fullTime || opts.fullTime.has(d.employeeId)) &&
+          (!opts.kpi || opts.kpi.get(d.employeeId) === 'on') &&
           (!opts.eligible || opts.eligible.get(o.taskOccurrenceId)?.has(d.employeeId)) &&
           (!o.jobGroup || !d.jobGroup || d.jobGroup === o.jobGroup) &&
           shiftOverlapMs(d, o.windowStartAt, o.dueAt) >= MIN_SHIFT_OVERLAP_MS
       )
       .map((d) => d.employeeId)
-      .sort((a, b) => (load.get(a) ?? 0) - (load.get(b) ?? 0) || a.localeCompare(b));
+      .sort((a, b) => loadAfter(a) - loadAfter(b) || a.localeCompare(b));
     const current = opts.current?.get(o.taskOccurrenceId);
     const owner = current && candidates.includes(current) ? current : candidates[0];
     if (!owner) continue;
     owners.set(o.taskOccurrenceId, owner);
-    load.set(owner, (load.get(owner) ?? 0) + 1);
+    load.set(owner, (load.get(owner) ?? 0) + weight);
   }
   return owners;
 }
@@ -360,50 +383,46 @@ function evaluate(
   };
 }
 
-export type EmployeePart = Pick<
+export type KpiPart = Pick<
   KpiV2Evaluation,
   'score' | 'preliminaryScore' | 'reasonCode' | 'counts' | 'evidenceCoverage'
-> & { weight: number };
-export type EmployeeParts = { personal: EmployeePart; branchOnShift: EmployeePart };
+> & { key: KpiPartKey; weight: number };
 
-/** The worst reason of the two parts. One part with nothing to measure leaves the whole incomplete. */
 const REASON_ORDER: KpiReasonCode[] = ['SOURCE_UNAVAILABLE', 'HRM_NOT_LINKED', 'INCOMPLETE', 'AWAITING_REVIEW'];
 
-/** 60/40 for full-time staff. No number unless both parts have one, so neither can stand in for the other. */
-function combineEmployee(personal: KpiV2Evaluation, team: KpiV2Evaluation) {
-  const both = [personal, team];
-  const reasonCode: KpiReasonCode = both.every((p) => p.reasonCode === 'NO_TASKS')
-    ? 'NO_TASKS'
-    : both.every((p) => p.reasonCode === 'OK')
-      ? 'OK'
-      : REASON_ORDER.find((code) => both.some((p) => p.reasonCode === code)) ?? 'INCOMPLETE';
-  const [mine, branch] = both.map((p) => p.score ?? p.preliminaryScore);
-  const { personal: pw, branch_on_shift: bw } = KPI_V2_EMPLOYEE_WEIGHTS;
-  const total = mine == null || branch == null ? null : round1((mine * pw + branch * bw) / 100);
+/** Weighted parts of a person's score. A part with nothing to measure leaves the whole incomplete, never zero. */
+function combineParts(list: { key: KpiPartKey; weight: number; result: KpiV2Evaluation }[]) {
+  const reasonCode: KpiReasonCode = list.every((p) => p.result.reasonCode === 'OK')
+    ? 'OK'
+    : REASON_ORDER.find((code) => list.some((p) => p.result.reasonCode === code)) ?? 'INCOMPLETE';
+  const numbers = list.map((p) => p.result.score ?? p.result.preliminaryScore);
+  const total = numbers.some((n) => n == null)
+    ? null
+    : round1(list.reduce((sum, p, i) => sum + numbers[i]! * p.weight, 0) / 100);
   const weakest = (key: 'qcReviewed' | 'dutyKnown') => {
-    const known = both.map((p) => p.evidenceCoverage[key]).filter((n): n is number => n != null);
+    const known = list.map((p) => p.result.evidenceCoverage[key]).filter((n): n is number => n != null);
     return known.length ? Math.min(...known) : null;
   };
-  const partOf = (p: KpiV2Evaluation, weight: number): EmployeePart => ({
-    weight,
-    score: p.score,
-    preliminaryScore: p.preliminaryScore,
-    reasonCode: p.reasonCode,
-    counts: p.counts,
-    evidenceCoverage: p.evidenceCoverage,
-  });
   return {
     score: reasonCode === 'OK' ? total : null,
     preliminaryScore: reasonCode === 'OK' ? null : total,
     reasonCode,
     evidenceCoverage: {
-      formulaWeight: round3(
-        (personal.evidenceCoverage.formulaWeight * pw + team.evidenceCoverage.formulaWeight * bw) / 100
-      ),
+      formulaWeight: round3(list.reduce((sum, p) => sum + p.result.evidenceCoverage.formulaWeight * p.weight, 0) / 100),
       qcReviewed: weakest('qcReviewed'),
       dutyKnown: weakest('dutyKnown'),
     },
-    parts: { personal: partOf(personal, pw), branchOnShift: partOf(team, bw) },
+    parts: list.map(
+      ({ key, weight, result }): KpiPart => ({
+        key,
+        weight,
+        score: result.score,
+        preliminaryScore: result.preliminaryScore,
+        reasonCode: result.reasonCode,
+        counts: result.counts,
+        evidenceCoverage: result.evidenceCoverage,
+      })
+    ),
   };
 }
 
@@ -429,10 +448,10 @@ export type KpiV2Result = KpiV2Evaluation & {
   /** `archive` before 1/1/2027: kept for reference, never an official rating. */
   track: 'official' | 'archive';
   formulaVersion: string;
-  /** false: staff outside the full-time list. Their work counts on the branch and they get no score. */
+  /** false: KPI is off for this person. Their work counts on the branch and they get no score. */
   rated: boolean;
-  /** Full-time staff only: the two parts behind `score`. `counts` and `components` are the personal part. */
-  parts: EmployeeParts | null;
+  /** People with KPI on: what `score` is made of. `counts` and `components` are their own tasks. */
+  parts: KpiPart[] | null;
   /** Shown whatever the score is, and never part of it. */
   criticalAlerts: CriticalAlert[];
   /** Shared branch tasks this person carried out. Recorded, not scored. */
@@ -455,8 +474,8 @@ export type KpiV2Input = {
   asOf: Date;
   branches: { id: string }[];
   employees: { id: string; role: string; branchId: string }[];
-  /** Staff who get named tasks and a personal score. */
-  fullTime: Set<string>;
+  /** Missing means unknown. */
+  kpi: Map<string, KpiSwitch>;
   occurrences: KpiOccurrence[];
   /** Owners stored before the task window, by taskOccurrenceId. */
   owners?: Map<string, string>;
@@ -581,6 +600,52 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
     );
   };
 
+  /** The branch during a leader's own dates, and their team's named tasks with the branch issues. */
+  const leadership = (employeeId: string) => {
+    const periods = input.duty.responsibilityPeriods.filter((p) => p.employeeId === employeeId && inPeriod(p));
+    const covers = (branchId: string | null, day: string) =>
+      periods.some((p) => p.branchId === branchId && day >= p.from && day <= p.to);
+    return {
+      branch: evaluate(shared.filter((o) => covers(o.branchId, o.day)), [], ctx),
+      team: evaluate(
+        occurrences.filter((o) => o.scope === 'employee' && covers(o.branchId, o.day)),
+        issues.filter((i) => covers(i.branchId, ammanDay(i.createdAt))),
+        ctx
+      ),
+    };
+  };
+
+  const personScore = (id: string, scope: KpiScope, personal: KpiV2Evaluation) => {
+    const state = input.kpi.get(id) ?? 'unknown';
+    if (state !== 'on') {
+      const none = { parts: null, score: null, preliminaryScore: null };
+      if (state === 'off') return { ...none, rated: false, reasonCode: 'NO_TASKS' as const };
+      const reasonCode: KpiReasonCode =
+        duty.state === 'unavailable' ? 'SOURCE_UNAVAILABLE' : duty.state === 'not_linked' ? 'HRM_NOT_LINKED' : 'INCOMPLETE';
+      return { ...none, rated: true, reasonCode };
+    }
+    if (scope === 'leader') {
+      const { branch, team } = leadership(id);
+      const w = KPI_V2_LEADER_WEIGHTS;
+      return {
+        rated: true,
+        ...combineParts([
+          { key: 'branchQuality', weight: w.branchQuality, result: branch },
+          { key: 'admin', weight: w.admin, result: personal },
+          { key: 'teamFollowUp', weight: w.teamFollowUp, result: team },
+        ]),
+      };
+    }
+    const w = KPI_V2_EMPLOYEE_WEIGHTS;
+    return {
+      rated: true,
+      ...combineParts([
+        { key: 'personal', weight: w.personal, result: personal },
+        { key: 'branchOnShift', weight: w.branchOnShift, result: branchOnShift(id) },
+      ]),
+    };
+  };
+
   const branchResults = input.branches.map((b): KpiV2Result => {
     const own = issues.filter((i) => i.branchId === b.id);
     return {
@@ -599,18 +664,15 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
     const own = issues.filter((i) => i.assigneeEmployeeId === e.id);
     const personal = evaluate(
       occurrences.filter((o) => o.scope !== 'branch' && o.responsibleEmployeeId === e.id),
-      own,
+      // A leader's issues are judged once, with the rest of the branch's, in their team part.
+      scope === 'leader' ? [] : own,
       ctx
     );
     const performed = shared.filter((o) => o.performedByEmployeeId === e.id && o.submittedAt);
     return {
       ...base(scope, e.id, e.branchId),
       ...personal,
-      ...(scope === 'leader'
-        ? { rated: true, parts: null }
-        : input.fullTime.has(e.id)
-          ? { rated: true, ...combineEmployee(personal, branchOnShift(e.id)) }
-          : { rated: false, parts: null, score: null, preliminaryScore: null, reasonCode: 'NO_TASKS' as const }),
+      ...personScore(e.id, scope, personal),
       criticalAlerts: alerts(own),
       sharedTasksPerformed: {
         completed: performed.length,

@@ -1,4 +1,4 @@
-import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
+import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION, type KpiPartKey, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
 import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
 
 /** Stored v2 results in the shape the HRM reads. Pure: nothing is calculated again here. */
@@ -33,6 +33,12 @@ function quality(r: Rated) {
     notDueYet: r.counts.notDueYet,
   };
 }
+
+const partOf = (r: StoredKpiV2, key: KpiPartKey) => r.parts?.find((p) => p.key === key);
+const partQuality = (r: StoredKpiV2, key: KpiPartKey) => {
+  const part = partOf(r, key);
+  return part ? quality(part) : null;
+};
 
 const periodQuality = (p: StoredKpiV2['responsibilityPeriods'][number]) =>
   quality({
@@ -93,12 +99,14 @@ export function buildHrKpiV2Feed(input: {
           dataThrough: r.dataThrough,
           components: r.components,
           rated: r.rated,
-          weights: r.parts ? { personal: r.parts.personal.weight, branchOnShift: r.parts.branchOnShift.weight } : null,
+          weights: r.parts ? Object.fromEntries(r.parts.map((p) => [p.key, p.weight])) : null,
           quality: {
-            personal: r.scope === 'employee' ? quality(r.parts?.personal ?? r) : null,
-            branchOnShift: r.parts ? quality(r.parts.branchOnShift) : null,
+            personal: r.scope === 'employee' ? quality(partOf(r, 'personal') ?? r) : null,
+            branchOnShift: partQuality(r, 'branchOnShift'),
             branch: branch ? quality(branch) : null,
-            leader: r.scope === 'leader' ? quality(r) : null,
+            leader: r.scope === 'leader' ? quality(partOf(r, 'admin') ?? r) : null,
+            branchQuality: partQuality(r, 'branchQuality'),
+            teamFollowUp: partQuality(r, 'teamFollowUp'),
           },
           comparison: {
             legacy: { score: input.legacy.get(r.subjectId) ?? null, formulaVersion: LEGACY_FORMULA_VERSION },

@@ -4,14 +4,18 @@ import { getCloudflareContext } from '@opennextjs/cloudflare';
 import { parseTemplateFields } from '@/lib/formTemplate';
 import { kpiPeriodInstantBounds, KPI_ROSTER_ROLES, monthPeriodKey, photoPeriodKeysForKpi } from '@/lib/kpi-compute';
 import { answerQualityParts } from '@/lib/kpi-engine';
-import type { DutySnapshot } from '@/lib/kpi-v2-duty';
+import type { DutyPerson, DutySnapshot } from '@/lib/kpi-v2-duty';
 import { loadDutySnapshot } from '@/lib/kpi-v2-hrm-client';
 import {
   classifyTaskScope,
   computeKpiV2,
   distributeEmployeeTasks,
   EMPLOYEE_PHOTO_CODES,
+  isBeforeKpiV2Start,
+  isLeaderRole,
+  taskDifficulty,
   type KpiOccurrence,
+  type KpiSwitch,
   type KpiV2Input,
   type KpiV2Issue,
   type KpiV2Result,
@@ -37,21 +41,28 @@ export function parseKpiV2Period(raw: string | null | undefined): string | null 
   return m && Number(m[1]) >= 1 && Number(m[1]) <= 12 ? m[0] : null;
 }
 
-/** QcAppConfig row: {"employees":["<id here>"]}. The staff who get named tasks and a personal score. */
-export const KPI_FULL_TIME_KEY = 'kpi_full_time:v1';
-
-/** The owner's list. Without one, or when it cannot be read, everyone marked full-time in the app. */
-export function parseFullTime(
-  value: string | null | undefined,
-  employees: { id: string; role: string; employmentType: string }[]
-): Set<string> {
-  try {
-    const list = (JSON.parse(value ?? '') as { employees?: unknown }).employees;
-    if (Array.isArray(list)) return new Set(list.filter((id): id is string => typeof id === 'string'));
-  } catch {
-    // No list yet.
-  }
-  return new Set(employees.filter((e) => e.role === 'staff' && e.employmentType !== 'part_time').map((e) => e.id));
+/**
+ * Who has a KPI. The switch set here wins. Otherwise the HRM decides: full-time active staff are on,
+ * part-time are off, and leaders are on. This app's own employment type is never used or changed.
+ */
+export function resolveKpiSwitch(
+  employees: { id: string; role: string }[],
+  settings: { employeeId: string; enabled: boolean }[],
+  people: DutyPerson[]
+): Map<string, KpiSwitch> {
+  const chosen = new Map(settings.map((s) => [s.employeeId, s.enabled]));
+  const hrm = new Map(people.map((p) => [p.employeeId, p]));
+  return new Map(
+    employees.map((e): [string, KpiSwitch] => {
+      const own = chosen.get(e.id);
+      if (own !== undefined) return [e.id, own ? 'on' : 'off'];
+      const person = hrm.get(e.id);
+      if (person?.active === false) return [e.id, 'off'];
+      if (isLeaderRole(e.role)) return [e.id, 'on'];
+      if (person?.employmentType === 'full_time') return [e.id, 'on'];
+      return [e.id, person?.employmentType === 'part_time' ? 'off' : 'unknown'];
+    })
+  );
 }
 
 const OPEN = ['scheduled', 'due', 'in_progress', 'overdue'];
@@ -248,7 +259,7 @@ export async function loadKpiV2Input(
   const dayKeys = photoPeriodKeysForKpi(period);
   const bounds = kpiPeriodInstantBounds(period)!;
   const days = { from: dayKeys[0], to: dayKeys[dayKeys.length - 1] };
-  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows, fullTime] = await Promise.all([
+  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows, settings] = await Promise.all([
     opts.duty ?? loadDutySnapshot(prisma, days),
     prisma.kpiV2TaskOwner.findMany({
       where: { day: { gte: days.from, lte: days.to } },
@@ -257,7 +268,7 @@ export async function loadKpiV2Input(
     prisma.branch.findMany({ where: { id: opts.branchId }, select: { id: true }, orderBy: { id: 'asc' } }),
     prisma.employee.findMany({
       where: { status: { not: 'terminated' }, role: { in: [...KPI_ROSTER_ROLES] }, branchId: opts.branchId },
-      select: { id: true, role: true, branchId: true, employmentType: true },
+      select: { id: true, role: true, branchId: true },
       orderBy: { id: 'asc' },
     }),
     prisma.escalationRule.findMany({
@@ -282,7 +293,7 @@ export async function loadKpiV2Input(
         verifiedAt: true,
       },
     }),
-    prisma.qcAppConfig.findUnique({ where: { key: KPI_FULL_TIME_KEY } }),
+    prisma.kpiV2EmployeeSetting.findMany({ select: { employeeId: true, enabled: true } }),
   ]);
   const issues = issueRows.map(
     (i): KpiV2Issue => ({
@@ -305,7 +316,7 @@ export async function loadKpiV2Input(
     asOf: opts.asOf ?? new Date(),
     branches,
     employees,
-    fullTime: parseFullTime(fullTime?.value, employees),
+    kpi: resolveKpiSwitch(employees, settings, duty.people),
     occurrences: [...photos, ...inspections.occurrences],
     owners: new Map(ownerRows.map((r) => [r.taskOccurrenceId, r.employeeId])),
     issues,
@@ -385,10 +396,12 @@ export async function assignTaskOwners(prisma: PrismaClient, input: KpiV2Input):
   const current = input.owners ?? new Map<string, string>();
   const upcomingIds = new Set(upcoming.map((o) => o.taskOccurrenceId));
   const load = new Map<string, number>();
+  const typeCode = new Map(input.occurrences.map((o) => [o.taskOccurrenceId, o.typeCode]));
   for (const [id, employeeId] of current) {
-    if (!upcomingIds.has(id)) load.set(employeeId, (load.get(employeeId) ?? 0) + 1);
+    if (upcomingIds.has(id)) continue;
+    load.set(employeeId, (load.get(employeeId) ?? 0) + taskDifficulty(typeCode.get(id) ?? ''));
   }
-  const next = distributeEmployeeTasks(upcoming, input.duty, { eligible, current, load, fullTime: input.fullTime });
+  const next = distributeEmployeeTasks(upcoming, input.duty, { eligible, current, load, kpi: input.kpi });
   let changed = 0;
   for (const o of upcoming) {
     const id = o.taskOccurrenceId;
@@ -416,6 +429,7 @@ export async function computeAndStoreKpiV2(
   period: string,
   opts: { asOf?: Date; duty?: DutySnapshot } = {}
 ): Promise<{ results: number; changed: number }> {
+  if (isBeforeKpiV2Start(period)) return { results: 0, changed: 0 };
   const input = await loadKpiV2Input(prisma, period, opts);
   await assignTaskOwners(prisma, input);
   const results = computeKpiV2(input);
@@ -438,7 +452,10 @@ export async function computeAndStoreKpiV2(
 export const KPI_V2_WATERMARK = 'kpi_v2_compute:v1';
 const KPI_V2_INTERVAL_MS = 55 * 60_000;
 
-/** Hourly from cron: this month, and last month so late QC reviews are picked up. */
+/**
+ * Hourly from cron: last month so late QC reviews are picked up, this month, and on its last day the next
+ * one, so the first tasks of the month have owners before they open.
+ */
 export async function computeKpiV2IfDue(prisma: PrismaClient, now = new Date()) {
   if (!isKpiV2Enabled()) return null;
   const stamp = await prisma.appCronWatermark.findUnique({ where: { key: KPI_V2_WATERMARK } });
@@ -452,10 +469,12 @@ export async function computeKpiV2IfDue(prisma: PrismaClient, now = new Date()) 
   const current = monthPeriodKey(now);
   const [y, m] = current.split('-').map(Number);
   const previous = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
-  return {
-    [previous]: await computeAndStoreKpiV2(prisma, previous, { asOf: now }),
-    [current]: await computeAndStoreKpiV2(prisma, current, { asOf: now }),
-  };
+  const tomorrow = monthPeriodKey(new Date(now.getTime() + 86_400_000));
+  const done: Record<string, { results: number; changed: number }> = {};
+  for (const period of new Set([previous, current, tomorrow])) {
+    if (!isBeforeKpiV2Start(period)) done[period] = await computeAndStoreKpiV2(prisma, period, { asOf: now });
+  }
+  return done;
 }
 
 export type StoredKpiV2 = KpiV2Result & { revision: number; generatedAt: string; dataThrough: string };

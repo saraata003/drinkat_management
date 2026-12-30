@@ -14,7 +14,7 @@ const TEXT = {
     tabNew: 'الحساب الجديد',
     tabOld: 'الحساب السابق',
     draft: 'للمراجعة فقط. لا يؤثر على الراتب أو المكافآت أو الخصومات أو الإنذارات.',
-    archive: 'أرشيف: التقييم الرسمي يبدأ من 1/1/2027.',
+    archive: 'الحساب الجديد يبدأ من 1/1/2027، ولا يحسب أي مهام قبله.',
     previousMonth: 'الشهر السابق',
     nextMonth: 'الشهر التالي',
     scopes: { branch: 'الفرع', leader: 'الإدارة', employee: 'الموظفون' },
@@ -29,8 +29,21 @@ const TEXT = {
     },
     noTasksBranch: 'لا مهام مطلوبة',
     notRated: 'بدون تقييم شخصي، عمله محسوب على الفرع',
-    parts: { personal: 'مهامه الشخصية', branchOnShift: 'الفرع وقت شفته' },
-    partsSelf: { personal: 'مهامي الشخصية', branchOnShift: 'الفرع وقت شفتي' },
+    parts: {
+      personal: 'المهام الشخصية',
+      branchOnShift: 'الفرع وقت الشفت',
+      branchQuality: 'جودة الفرع',
+      admin: 'المهام الإدارية',
+      teamFollowUp: 'متابعة الفريق',
+    },
+    settings: 'تشغيل KPI لكل موظف',
+    settingsNote: 'لا يغيّر العقد أو الحساب أو مهام الصور. بدون اختيار منك، يعتمد على نوع الدوام في الـHR.',
+    states: { on: 'مفعّل', off: 'متوقف', unknown: 'غير محدد في الـHR' },
+    byHand: 'اختيارك',
+    byHrm: 'حسب الـHR',
+    reset: 'رجّعه حسب الـHR',
+    noPhotos: 'مهام الصور مطفية عنده، فلن تصله مهام شخصية',
+    saveError: 'لم يُحفظ التغيير. حاول مرة ثانية.',
     components: {
       on_time_execution: 'التنفيذ بالموعد',
       approved_quality: 'جودة الفحوصات المراجَعة',
@@ -66,7 +79,7 @@ const TEXT = {
     tabNew: 'New calculation',
     tabOld: 'Previous calculation',
     draft: 'For review only. Not used for pay, bonuses, deductions or warnings.',
-    archive: 'Archive: official ratings start on 1/1/2027.',
+    archive: 'The new calculation starts on 1/1/2027. Earlier tasks are not counted.',
     previousMonth: 'Previous month',
     nextMonth: 'Next month',
     scopes: { branch: 'Branch', leader: 'Leaders', employee: 'Employees' },
@@ -81,8 +94,21 @@ const TEXT = {
     },
     noTasksBranch: 'No required tasks',
     notRated: 'No personal score, work counts on the branch',
-    parts: { personal: 'Own tasks', branchOnShift: 'Branch during their shifts' },
-    partsSelf: { personal: 'My tasks', branchOnShift: 'Branch during my shifts' },
+    parts: {
+      personal: 'Own tasks',
+      branchOnShift: 'Branch during shifts',
+      branchQuality: 'Branch quality',
+      admin: 'Administrative tasks',
+      teamFollowUp: 'Team follow-up',
+    },
+    settings: 'KPI for each person',
+    settingsNote: 'Does not change their contract, account or photo tasks. Without your choice, the HR system decides.',
+    states: { on: 'On', off: 'Off', unknown: 'Not set in HR' },
+    byHand: 'Your choice',
+    byHrm: 'From HR',
+    reset: 'Use HR setting',
+    noPhotos: 'Photo tasks are off, so no personal tasks will arrive',
+    saveError: 'The change was not saved. Try again.',
     components: {
       on_time_execution: 'Done on time',
       approved_quality: 'Quality of reviewed checks',
@@ -211,7 +237,7 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
             </p>
             <MonthStep label={t.nextMonth} onClick={() => setPeriod(shiftMonth(period, 1))} direction="forward" />
           </div>
-          {data?.results[0]?.track === 'archive' ? (
+          {period < '2027-01' ? (
             <p className="text-sm font-medium text-app-muted">{t.archive}</p>
           ) : null}
           {failed ? <p className="text-sm text-red-600">{t.error}</p> : null}
@@ -242,9 +268,106 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
                 );
               })
             : null}
+          {data?.view === 'organization' ? <KpiSwitches /> : null}
         </>
       )}
     </div>
+  );
+}
+
+type Person = {
+  id: string;
+  name: string;
+  branchName: string;
+  kpi: 'on' | 'off' | 'unknown';
+  source: 'manual' | 'hrm';
+  photoTasks: boolean;
+};
+
+/** Shown only to people the API lets in: the owner and HR reviewers. */
+function KpiSwitches() {
+  const { locale } = useLanguage();
+  const t = TEXT[locale];
+  const [people, setPeople] = useState<Person[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  const load = () =>
+    fetch('/api/kpi/v2/employees', { credentials: 'include', cache: 'no-store' })
+      .then(async (r) => setPeople(r.ok ? ((await r.json()) as { employees: Person[] }).employees : []))
+      .catch(() => setPeople([]));
+  useEffect(() => {
+    void load();
+  }, []);
+
+  async function save(employeeId: string, enabled: boolean | null) {
+    setBusy(employeeId);
+    setFailed(false);
+    const ok = await fetch('/api/kpi/v2/employees', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ employeeId, enabled }),
+    }).then(
+      (r) => r.ok,
+      () => false
+    );
+    if (ok) await load();
+    setFailed(!ok);
+    setBusy(null);
+  }
+
+  if (!people.length) return null;
+  return (
+    <section className="space-y-2">
+      <h2 className="text-base font-bold text-app-primary">{t.settings}</h2>
+      <p className="text-sm leading-relaxed text-app-muted">{t.settingsNote}</p>
+      {failed ? (
+        <p role="alert" className="text-sm text-red-600">
+          {t.saveError}
+        </p>
+      ) : null}
+      <ul className={`divide-y divide-gray-200 dark:divide-ios-dark-separator ${CARD}`}>
+        {people.map((p) => (
+          <li key={p.id} className="flex items-center justify-between gap-3 px-4 py-3">
+            <div className="min-w-0">
+              <p className="truncate font-semibold text-app-primary">{p.name}</p>
+              <p className="text-xs text-app-muted">
+                {p.branchName} · {t.states[p.kpi]} · {p.source === 'manual' ? t.byHand : t.byHrm}
+              </p>
+              {p.kpi === 'on' && !p.photoTasks ? <p className="text-xs text-app-muted">{t.noPhotos}</p> : null}
+              {p.source === 'manual' ? (
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void save(p.id, null)}
+                  className="min-h-11 text-xs font-semibold text-app-primary underline touch-manipulation disabled:opacity-50"
+                >
+                  {t.reset}
+                </button>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={p.kpi === 'on'}
+              aria-label={`KPI · ${p.name}`}
+              disabled={busy !== null}
+              onClick={() => void save(p.id, p.kpi !== 'on')}
+              className="flex h-11 w-14 shrink-0 items-center touch-manipulation disabled:opacity-50"
+            >
+              <span
+                className={`flex h-8 w-14 items-center rounded-full p-1 ${
+                  p.kpi === 'on' ? 'justify-end bg-green-600' : 'justify-start bg-gray-300 dark:bg-ios-dark-fill'
+                }`}
+              >
+                <span className="h-6 w-6 rounded-full bg-white shadow-sm" />
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -299,14 +422,14 @@ function ResultCard({ row, self, startOpen }: { row: Row; self: boolean; startOp
         <div className="space-y-4 px-4 pb-4 text-sm">
           {parts ? (
             <ul className="space-y-2">
-              {(['personal', 'branchOnShift'] as const).map((k) => (
-                <li key={k} className="flex items-baseline justify-between gap-3">
+              {parts.map((p) => (
+                <li key={p.key} className="flex items-baseline justify-between gap-3">
                   <span className="font-semibold">
-                    {(self ? t.partsSelf : t.parts)[k]}{' '}
-                    <span className="font-normal text-app-muted">({parts[k].weight}%)</span>
+                    {t.parts[p.key]}{' '}
+                    <span className="font-normal text-app-muted">({p.weight}%)</span>
                   </span>
                   <span className="font-bold tabular-nums">
-                    {(parts[k].score ?? parts[k].preliminaryScore)?.toFixed(0) ?? '—'}
+                    {(p.score ?? p.preliminaryScore)?.toFixed(0) ?? '—'}
                   </span>
                 </li>
               ))}

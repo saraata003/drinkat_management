@@ -10,6 +10,7 @@ export type DutyDay = {
   day: string;
   status: DutyDayStatus;
   branchId?: string;
+  /** barista | kitchen. Missing: works both, or the HRM has not said. */
   jobGroup?: string;
   shiftStartAt?: Date;
   shiftEndAt?: Date;
@@ -27,16 +28,20 @@ export type ResponsibilityPeriod = {
   startUnknown?: boolean;
 };
 
+/** What the HRM says about a person. null: it has not said, which is never read as part time. */
+export type DutyPerson = { employeeId: string; employmentType: 'full_time' | 'part_time' | null; active: boolean | null };
+
 export type DutySnapshot = {
   /** not_linked: no HRM yet. unavailable: linked, but it did not answer. */
   state: 'linked' | 'not_linked' | 'unavailable';
+  people: DutyPerson[];
   employeeDays: DutyDay[];
   branchDays: BranchDay[];
   responsibilityPeriods: ResponsibilityPeriod[];
 };
 
 export function emptyDuty(state: DutySnapshot['state']): DutySnapshot {
-  return { state, employeeDays: [], branchDays: [], responsibilityPeriods: [] };
+  return { state, people: [], employeeDays: [], branchDays: [], responsibilityPeriods: [] };
 }
 
 /** Shorter overlaps than this do not make somebody responsible for a task window. */

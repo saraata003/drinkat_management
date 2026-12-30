@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { withApiErrors } from '@/lib/api-route-error';
 import { requireHrIntegrationKey } from '@/lib/hr-kpi-integration';
 import { isKpiV2Enabled, loadKpiV2Input, parseKpiV2Period } from '@/lib/kpi-v2-data';
-import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION, taskEvidence } from '@/lib/kpi-v2-engine';
+import { KPI_V2_API_VERSION, isBeforeKpiV2Start, KPI_V2_FORMULA_VERSION, taskEvidence } from '@/lib/kpi-v2-engine';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,6 +22,7 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
   if (!period || !branchId) {
     return Response.json({ error: 'period (YYYY-MM) and branchId are required' }, { status: 400 });
   }
+  if (isBeforeKpiV2Start(period)) return Response.json({ error: 'KPI v2 starts in 2027-01' }, { status: 400 });
   const limit = Math.min(MAX_PAGE, Math.max(1, Number(params.get('limit')) || 500));
   const cursor = params.get('cursor') ?? '';
 

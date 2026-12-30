@@ -752,6 +752,14 @@ model KpiV2TaskOwner {
   @@index([day])
 }
 
+/// KPI on or off for one person. Separate from their contract, account and photo tasks. No row: the HRM decides.
+model KpiV2EmployeeSetting {
+  employeeId  String   @id
+  enabled     Boolean
+  updatedById String
+  updatedAt   DateTime @updatedAt
+}
+
 /// Unlimited HR 0–10 notes. Average in a period feeds the `hr_notes` KPI component.
 model HrNote {
   id         String   @id @default(cuid())

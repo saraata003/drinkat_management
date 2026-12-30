@@ -27,3 +27,11 @@ CREATE TABLE IF NOT EXISTS "KpiV2TaskOwner" (
   "assignedAt" DATETIME NOT NULL
 );
 CREATE INDEX IF NOT EXISTS "KpiV2TaskOwner_day_idx" ON "KpiV2TaskOwner"("day");
+
+-- KPI on or off for one person. No row: the HRM decides.
+CREATE TABLE IF NOT EXISTS "KpiV2EmployeeSetting" (
+  "employeeId" TEXT NOT NULL PRIMARY KEY,
+  "enabled" BOOLEAN NOT NULL,
+  "updatedById" TEXT NOT NULL,
+  "updatedAt" DATETIME NOT NULL
+);

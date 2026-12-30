@@ -3,6 +3,7 @@ import {
   emptyDuty,
   type BranchDay,
   type DutyDay,
+  type DutyPerson,
   type DutyDayStatus,
   type DutySnapshot,
   type ResponsibilityPeriod,
@@ -31,6 +32,12 @@ type HrmDutyResponse = {
   apiVersion: number;
   employees: {
     employeeId: string;
+    /** Asked for on 30/12/2026. Until the HRM sends them they are unknown. */
+    employmentType?: string | null;
+    active?: boolean | null;
+    jobTitle?: string | null;
+    jobTitleKey?: string | null;
+    station?: string | null;
     days: {
       date: string;
       branchId: string | null;
@@ -38,6 +45,8 @@ type HrmDutyResponse = {
       shiftStart: string | null;
       shiftEnd: string | null;
       overnight?: boolean;
+      /** This day's station, when it differs. */
+      station?: string | null;
     }[];
   }[];
   branches: { branchId: string; days: { date: string; open: boolean | null }[] }[];
@@ -50,17 +59,33 @@ export type HrmIdMap = { employees: Record<string, string>; branches: Record<str
 const ammanInstant = (day: string, hm: string, addDays = 0) =>
   new Date(new Date(`${day}T${hm}:00+03:00`).getTime() + addDays * 86_400_000);
 
+/** The station the HRM names, else what the job title says. */
+export function stationOf(station: string | null | undefined, jobTitle: string | null | undefined): string | undefined {
+  if (station === 'barista' || station === 'kitchen') return station;
+  if (station) return undefined;
+  if (/barista|باريستا/i.test(jobTitle ?? '')) return 'barista';
+  if (/kitchen|cook|chef|grill|مطبخ|طباخ|شيف|شواء/i.test(jobTitle ?? '')) return 'kitchen';
+  return undefined;
+}
+
 /**
  * HRM response to the shape the engine reads. Anything unknown (an unlinked person, a status we do not
  * know, `open: null`) is left out, and the engine treats a missing day as unknown, never as a miss.
  */
 export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapshot {
+  const people: DutyPerson[] = [];
   const employeeDays: DutyDay[] = [];
   for (const e of body.employees) {
     const employeeId = ids.employees[e.employeeId];
     if (!employeeId) continue;
+    people.push({
+      employeeId,
+      employmentType: e.employmentType === 'full_time' || e.employmentType === 'part_time' ? e.employmentType : null,
+      active: typeof e.active === 'boolean' ? e.active : null,
+    });
     for (const d of e.days) {
-      const status = STATUS[d.status];
+      // Nobody the HRM has stopped is given work, even with an old shift still published.
+      const status = e.active === false && d.status === 'on_duty' ? 'not_scheduled' : STATUS[d.status];
       const branchId = d.branchId ? ids.branches[d.branchId] : undefined;
       if (!status) continue;
       if (status !== 'working') {
@@ -74,6 +99,7 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
         day: d.date,
         status,
         branchId,
+        jobGroup: stationOf(d.station ?? e.station, e.jobTitleKey ?? e.jobTitle),
         shiftStartAt: ammanInstant(d.date, d.shiftStart),
         shiftEndAt: ammanInstant(d.date, d.shiftEnd, endsNextDay ? 1 : 0),
       });
@@ -98,7 +124,7 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
       ...(r.from ? {} : { startUnknown: true }),
     });
   }
-  return { state: 'linked', employeeDays, branchDays, responsibilityPeriods };
+  return { state: 'linked', people, employeeDays, branchDays, responsibilityPeriods };
 }
 
 function isDutyResponse(body: unknown): body is HrmDutyResponse {
