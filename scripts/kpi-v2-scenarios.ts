@@ -256,11 +256,11 @@ function hrmAnswer(swapped = false) {
   const people = [...STAFF, ...MANAGERS.map((m): Person => ({ ...m, duty: () => ['09:00', '18:00', m.home] }))];
   return toDutySnapshot(
     {
-      apiVersion: 1,
+      apiVersion: 2,
       employees: people.map((p) => ({
         employeeId: p.key,
         employmentType: p.type,
-        station: p.station,
+        stationId: p.station ?? null,
         active: true,
         // The 31st of December too: its night shift runs into the 1st.
         days: ['2026-12-31', ...DAYS].flatMap((date, n): HrmDay[] => {

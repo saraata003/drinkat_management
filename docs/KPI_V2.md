@@ -141,16 +141,18 @@ API v1 is for display and comparison only.
 **Linking ids.** The HRM uses its own employee and branch ids. Save the links in `QcAppConfig` under `hrm_id_map:v1`:
 
 ```json
-{ "employees": { "<HRM id>": "<id here>" }, "branches": { "<HRM id>": "<id here>" }, "stations": { "<HRM id>": "barista" } }
+{ "employees": { "<HRM id>": "<id here>" }, "branches": { "<HRM id>": "<id here>" } }
 ```
 
-Station ids here are `barista` and `kitchen` and never change. `stations` takes the HRM's station ids or its job title keys. A station that is not linked is unknown; names and titles are never read.
+Station ids are `barista` and `kitchen` in both systems and never change. Any other value is unknown; names and titles are never read. The HRM also sends `stationRef`, its own id for a station of one branch; branch and station already say the same, so it is not stored.
+
+**Only linked ids leave.** Both feeds answer for the people and branches saved in this row and nobody else. Without the row they are empty, and `/tasks` answers 404 for a branch that is not linked. A person who is not linked shows as `null` in a task or violation.
 
 An HRM id that equals an id here needs no link. Until a branch is linked, its results stay `INCOMPLETE`.
 
 `shiftOccurrenceId` on a day is stored with the task owner. At most 31 days a call, so the eve of the month is read apart.
 
-`apiVersion` 1 and 2 are read. Version 2 (31/12/2026) adds, per employee: `employmentType` (`full_time`, `part_time`; `contract` and `temporary` leave the rating undecided until chosen here), `active`, `jobTitleKey`, `jobTitle` (shown only) and `station`. The HRM plans a fixed `stationId`; it wins over `station` as soon as it is sent. A day can carry its own.
+`apiVersion` 1 and 2 are read. Version 2 (31/12/2026) adds, per employee: `employmentType` (`full_time`, `part_time`; `contract` and `temporary` leave the rating undecided until chosen here), `active`, `jobTitleKey`, `jobTitle` (shown only) and `stationId`. Each day has its own `stationId`, which the HRM takes from the roster, then the employee's file, then the title; `null` there means no station that day.
 
 ## Before switching on
 

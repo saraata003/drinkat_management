@@ -491,14 +491,13 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   assert.deepEqual(give([works('e1', dayOf(5)), night], split, midnight), ['e2', null], 'after midnight is still the evening shift');
   assert.deepEqual(
     [
-      stationIdOf({}, 'barista', 'kitchenSpecialist'),
-      stationIdOf({ baristaAssociate: 'barista' }, null, 'baristaAssociate'),
-      stationIdOf({ 'ST-02': 'kitchen' }, 'ST-02'),
-      stationIdOf({}, null, 'baristaAssociate'),
-      stationIdOf({}, 'Barista station'),
+      stationIdOf('barista'),
+      stationIdOf('kitchen'),
+      stationIdOf(null),
+      stationIdOf('Barista station'),
     ],
-    ['barista', 'barista', 'kitchen', undefined, undefined],
-    'by id or a saved link, never by reading a name'
+    ['barista', 'kitchen', undefined, undefined],
+    'by id, never by reading a name'
   );
 }
 
@@ -669,6 +668,15 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
   assert.ok(s.employeeDays.every((d) => d.status !== 'working'), 'nobody stopped in the HRM is on shift');
   assert.deepEqual(s.people, [{ employeeId: 'e1', employmentType: null, active: false }]);
 
+  const roster = hrmBody();
+  Object.assign(roster.employees[0], { stationId: 'barista' });
+  const stationOn = (stationId?: string | null) => {
+    const body = structuredClone(roster);
+    if (stationId !== undefined) for (const d of body.employees[0].days) Object.assign(d, { stationId });
+    return toDutySnapshot(body, ids).employeeDays.find((d) => d.status === 'working')!.jobGroup;
+  };
+  assert.deepEqual([stationOn(), stationOn('kitchen'), stationOn(null)], ['barista', 'kitchen', undefined], "the day's own station wins, none included");
+
   const duty = toDutySnapshot(hrmBody(), ids);
   assert.deepEqual(
     duty.employeeDays.map((d) => [d.employeeId, d.day, d.status]),
@@ -702,7 +710,8 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
 
   // 14. The feed the HRM reads
   const stamp = { revision: 2, generatedAt: '2027-02-01T09:00:00.000Z', dataThrough: '2027-02-01T09:00:00.000Z' };
-  const feed = buildHrKpiV2Feed({
+  const feedFor = (employees: string[], branches: string[]) => buildHrKpiV2Feed({
+    linked: { employees: new Set(employees), branches: new Set(branches) },
     period: '2027-01',
     periodStart: dayOf(1),
     periodEnd: dayOf(31),
@@ -712,7 +721,13 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
     employees: [{ id: 'e1', name: 'Person 1', role: 'staff', status: 'active' }],
     legacy: new Map([['e1', 40]]),
   });
-  assert.deepEqual([feed.apiVersion, feed.revision, feed.periodStart, feed.periodEnd], [2, 14, dayOf(1), dayOf(31)]);
+  const feed = feedFor(['e1', 'm1', 'm2'], ['A']);
+  const some = feedFor(['m1'], ['A']);
+  assert.deepEqual([some.employees.map((e) => e.employeeId), some.branches[0].leaders.map((l) => l.employeeId), some.branches[0].periods.length], [['m1'], ['m1'], 1], 'nobody without a saved link leaves');
+  assert.doesNotMatch(JSON.stringify(some), /"(e1|e2|m2)"/);
+  const none = feedFor([], []);
+  assert.deepEqual([none.employees, none.branches, none.revision, none.dataThrough], [[], [], 0, null], 'no links, no data');
+  assert.deepEqual([feed.apiVersion, feed.revision, feed.periodStart, feed.periodEnd], [2, 10, dayOf(1), dayOf(31)]);
   const e1 = feed.employees.find((e) => e.employeeId === 'e1')!;
   assert.deepEqual([e1.score, e1.scoreStatus, e1.reasonCode], [null, 'parts_only', 'INCOMPLETE']);
   assert.deepEqual([e1.finalScoreBy, e1.qcPartsStatus, e1.hrmWeight, e1.weights], ['HRM', 'not_rated', 40, { personal: 30, station: 30 }]);

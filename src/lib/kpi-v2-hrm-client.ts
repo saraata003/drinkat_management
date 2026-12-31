@@ -34,13 +34,11 @@ type HrmDutyResponse = {
   apiVersion: number;
   employees: {
     employeeId: string;
-    /** Asked for on 30/12/2026. Until the HRM sends them they are unknown. */
     employmentType?: string | null;
     active?: boolean | null;
     jobTitle?: string | null;
     jobTitleKey?: string | null;
-    station?: string | null;
-    /** Planned: a fixed id from the HRM's station list. */
+    /** `barista` or `kitchen`. null: managers, cashiers and others without a station. */
     stationId?: string | null;
     days: {
       date: string;
@@ -49,8 +47,7 @@ type HrmDutyResponse = {
       shiftStart: string | null;
       shiftEnd: string | null;
       overnight?: boolean;
-      /** This day's station, when it differs. */
-      station?: string | null;
+      /** That day's station, already settled by the HRM: roster first, then the employee's file, then the title. */
       stationId?: string | null;
       /** Stable per person and day. `shiftId` is only the template's, so it is second choice. */
       shiftOccurrenceId?: string | null;
@@ -61,24 +58,15 @@ type HrmDutyResponse = {
   responsibilities: { branchId: string; employeeId: string; from: string | null; to: string | null }[];
 };
 
-/** `stations` links the HRM's station ids, or its job title keys, to the station ids here. */
-export type HrmIdMap = { employees: Record<string, string>; branches: Record<string, string>; stations?: Record<string, string> };
+export type HrmIdMap = { employees: Record<string, string>; branches: Record<string, string> };
 
 /** Jordan has stayed on UTC+3 all year since 2022. */
 const ammanInstant = (day: string, hm: string, addDays = 0) =>
   new Date(new Date(`${day}T${hm}:00+03:00`).getTime() + addDays * 86_400_000);
 
-/** By id only, never by reading names or titles. An id that is not linked leaves the station unknown. */
-export function stationIdOf(
-  links: Record<string, string> | undefined,
-  station: string | null | undefined,
-  jobTitleKey?: string | null
-): StationKey | undefined {
-  const raw = station || jobTitleKey;
-  if (!raw) return undefined;
-  const id = links?.[raw] ?? raw;
-  return STATIONS.find((s) => s === id);
-}
+/** Both systems use the same station ids. Names and titles are never read; any other value is unknown. */
+export const stationIdOf = (stationId: string | null | undefined): StationKey | undefined =>
+  STATIONS.find((s) => s === stationId);
 
 /**
  * HRM response to the shape the engine reads. Anything unknown (an unlinked person, a status we do not
@@ -112,7 +100,7 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
         day: d.date,
         status,
         branchId,
-        jobGroup: stationIdOf(ids.stations, d.stationId ?? d.station ?? e.stationId ?? e.station, e.jobTitleKey),
+        jobGroup: stationIdOf(d.stationId === undefined ? e.stationId : d.stationId),
         shiftStartAt: ammanInstant(d.date, d.shiftStart),
         shiftEndAt: ammanInstant(d.date, d.shiftEnd, endsNextDay ? 1 : 0),
         shiftId: d.shiftOccurrenceId ?? d.shiftId ?? undefined,
@@ -197,24 +185,34 @@ export async function fetchHrmDuty(
   }
 }
 
+async function savedLinks(prisma: PrismaClient): Promise<Partial<HrmIdMap>> {
+  const row = await prisma.qcAppConfig.findUnique({ where: { key: HRM_ID_MAP_KEY } });
+  try {
+    return (JSON.parse(row?.value ?? '{}') ?? {}) as Partial<HrmIdMap>;
+  } catch {
+    console.error(`[kpi-v2] ${HRM_ID_MAP_KEY} is not valid JSON`);
+    return {};
+  }
+}
+
+/** Ids here with a saved link. Nobody else, and no other branch, leaves in the feeds the HRM reads. */
+export type LinkedIds = { employees: Set<string>; branches: Set<string> };
+export async function loadLinkedIds(prisma: PrismaClient): Promise<LinkedIds> {
+  const saved = await savedLinks(prisma);
+  return { employees: new Set(Object.values(saved.employees ?? {})), branches: new Set(Object.values(saved.branches ?? {})) };
+}
+
 /** Saved links first; an HRM id that already equals an id here needs no link. */
 export async function loadHrmIdMap(prisma: PrismaClient): Promise<HrmIdMap> {
-  const [row, employees, branches] = await Promise.all([
-    prisma.qcAppConfig.findUnique({ where: { key: HRM_ID_MAP_KEY } }),
+  const [saved, employees, branches] = await Promise.all([
+    savedLinks(prisma),
     prisma.employee.findMany({ select: { id: true } }),
     prisma.branch.findMany({ select: { id: true } }),
   ]);
-  let saved: Partial<HrmIdMap> = {};
-  try {
-    saved = (JSON.parse(row?.value ?? '{}') ?? {}) as Partial<HrmIdMap>;
-  } catch {
-    console.error(`[kpi-v2] ${HRM_ID_MAP_KEY} is not valid JSON`);
-  }
   const own = (rows: { id: string }[]) => Object.fromEntries(rows.map((r) => [r.id, r.id]));
   return {
     employees: { ...own(employees), ...saved.employees },
     branches: { ...own(branches), ...saved.branches },
-    stations: saved.stations ?? {},
   };
 }
 
@@ -277,7 +275,7 @@ export async function loadDutySnapshot(
             linkedBranches: body.branches.filter((b) => ids!.branches[b.branchId]).length,
             onDutyDays: worked.length,
             withEmploymentType: body.employees.filter((e) => e.employmentType).length,
-            withStation: body.employees.filter((e) => stationIdOf(ids!.stations, e.stationId ?? e.station, e.jobTitleKey)).length,
+            withStation: body.employees.filter((e) => stationIdOf(e.stationId)).length,
             withJobTitle: body.employees.filter((e) => e.jobTitle || e.jobTitleKey).length,
             withShiftId: worked.filter((d) => d.shiftOccurrenceId ?? d.shiftId).length,
           },

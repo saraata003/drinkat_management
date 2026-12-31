@@ -2,6 +2,8 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { withApiErrors } from '@/lib/api-route-error';
 import { parseHrKpiPeriod, requireHrIntegrationKey, toHrKpiRecord } from '@/lib/hr-kpi-integration';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-data';
+import { loadLinkedIds } from '@/lib/kpi-v2-hrm-client';
 import { KPI_ROSTER_ROLES, KPI_STORE_MODE } from '@/lib/kpi-compute';
 
 export const dynamic = 'force-dynamic';
@@ -27,7 +29,10 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
   const { range, periodKey } = period;
   const scoreWhere = { periodKey, mode: KPI_STORE_MODE };
 
-  const [employees, scores, reviews] = await Promise.all([
+  // With v2 on, only people linked to the HRM leave here too.
+  const linked = isKpiV2Enabled() ? await loadLinkedIds(prisma) : null;
+
+  const [found, scores, reviews] = await Promise.all([
     prisma.employee.findMany({
       where: {
         id: employeeId,
@@ -54,6 +59,7 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
       select: { employeeId: true, status: true, reviewedAt: true },
     }),
   ]);
+  const employees = linked ? found.filter((e) => linked.employees.has(e.id)) : found;
   const scoreById = new Map(scores.map((s) => [s.employeeId, s]));
   const reviewById = new Map(reviews.map((r) => [r.employeeId, r]));
 

@@ -1,5 +1,6 @@
 import { KPI_V2_API_VERSION, KPI_V2_CALIBRATION, KPI_V2_FORMULA_VERSION, KPI_V2_HRM_WEIGHT, type KpiPartKey, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
 import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
+import type { LinkedIds } from '@/lib/kpi-v2-hrm-client';
 
 /** Stored v2 results in the shape the HRM reads. Pure: nothing is calculated again here. */
 
@@ -109,27 +110,33 @@ export function buildHrKpiV2Feed(input: {
   employees: { id: string; name: string; role: string; status: string }[];
   /** v1 score per employee, for comparison only. */
   legacy: Map<string, number | null>;
+  linked: LinkedIds;
 }) {
+  const { linked } = input;
+  const isPerson = (r: StoredKpiV2) => r.scope === 'employee' || r.scope === 'leader';
+  const results = input.results.filter(
+    (r) => linked.branches.has(r.branchId) && (!isPerson(r) || linked.employees.has(r.subjectId))
+  );
   const branchName = new Map(input.branches.map((b) => [b.id, b.name]));
   const person = new Map(input.employees.map((e) => [e.id, e]));
-  const branchResult = new Map(input.results.filter((r) => r.scope === 'branch').map((r) => [r.subjectId, r]));
+  const branchResult = new Map(results.filter((r) => r.scope === 'branch').map((r) => [r.subjectId, r]));
   return {
     apiVersion: KPI_V2_API_VERSION,
     formulaVersion: KPI_V2_FORMULA_VERSION,
     // Grows whenever any result in this answer changes.
-    revision: input.results.reduce((sum, r) => sum + r.revision, 0),
+    revision: results.reduce((sum, r) => sum + r.revision, 0),
     generatedAt: input.generatedAt.toISOString(),
     period: input.period,
     periodStart: input.periodStart,
     periodEnd: input.periodEnd,
     /** The oldest one, so every number below is at least this fresh. */
-    dataThrough: input.results.reduce<string | null>((min, r) => (!min || r.dataThrough < min ? r.dataThrough : min), null),
+    dataThrough: results.reduce<string | null>((min, r) => (!min || r.dataThrough < min ? r.dataThrough : min), null),
     timeZone: 'Asia/Amman',
     employmentDecisionUse: false,
     /** Days watched to adjust the rules. No action may be based on them. */
     calibration: KPI_V2_CALIBRATION,
-    employees: input.results
-      .filter((r) => r.scope === 'employee' || r.scope === 'leader')
+    employees: results
+      .filter(isPerson)
       .map((r) => {
         const e = person.get(r.subjectId);
         const branch = branchResult.get(r.branchId);
@@ -173,7 +180,7 @@ export function buildHrKpiV2Feed(input: {
           },
           sharedTasksPerformed: r.sharedTasksPerformed,
           criticalViolations: r.criticalAlerts,
-          responsibilityPeriods: r.responsibilityPeriods.map((p) => ({
+          responsibilityPeriods: r.responsibilityPeriods.filter((p) => linked.branches.has(p.branchId)).map((p) => ({
             branchId: p.branchId,
             from: p.from,
             to: p.to,
@@ -192,9 +199,12 @@ export function buildHrKpiV2Feed(input: {
       quality: quality(r),
       components: r.components,
       criticalViolations: r.criticalAlerts,
-      violations: r.violationList ?? [],
-      leaders: r.responsibilityPeriods.map((p) => ({ employeeId: p.employeeId, from: p.from, to: p.to })),
-      periods: r.responsibilityPeriods.map((p) => ({
+      violations: (r.violationList ?? []).map((v) => ({
+        ...v,
+        employeeId: v.employeeId && linked.employees.has(v.employeeId) ? v.employeeId : null,
+      })),
+      leaders: r.responsibilityPeriods.filter((p) => linked.employees.has(p.employeeId)).map((p) => ({ employeeId: p.employeeId, from: p.from, to: p.to })),
+      periods: r.responsibilityPeriods.filter((p) => linked.employees.has(p.employeeId)).map((p) => ({
         employeeId: p.employeeId,
         from: p.from,
         to: p.to,
