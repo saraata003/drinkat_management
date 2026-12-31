@@ -15,7 +15,7 @@ import {
 
 export const KPI_V2_API_VERSION = 2;
 /** Change this whenever a rule, weight or minimum changes: it forces a new revision of every result. */
-export const KPI_V2_FORMULA_VERSION = '2027.4';
+export const KPI_V2_FORMULA_VERSION = '2027.5';
 export const KPI_V2_OFFICIAL_FROM = '2027-01-01';
 /** Nothing before this month is calculated or stored. */
 export const isBeforeKpiV2Start = (period: string) => period < KPI_V2_OFFICIAL_FROM.slice(0, 7);
@@ -27,18 +27,18 @@ export const KPI_V2_MINIMUMS = {
   approved_quality: 10,
   issue_resolution: 3,
   distribution: 10,
-  hr_notes: 3,
 } as const;
 
 /** Full-time staff. Execution counts in `ownTasks` only and quality in `stationQuality` only, so nothing counts twice. */
-export const KPI_V2_EMPLOYEE_WEIGHTS = { individual: 40, ownTasks: 30, stationQuality: 30 } as const;
+export const KPI_V2_EMPLOYEE_WEIGHTS = { ownTasks: 30, stationQuality: 30 } as const;
+/** The rest of an employee's score: individual performance and discipline. The HRM adds it and works out the total. */
+export const KPI_V2_HRM_WEIGHT = 40;
 /** Branch managers, for the dates they were responsible. Photos they send are not part of it. */
 export const KPI_V2_LEADER_WEIGHTS = { branchQuality: 50, teamFollowUp: 30, correctiveActions: 20 } as const;
 export type KpiPartKey = keyof typeof KPI_V2_EMPLOYEE_WEIGHTS | keyof typeof KPI_V2_LEADER_WEIGHTS;
 
 /** What each part of a person's score measures. The first component has to reach its minimum. */
 const PART_FORMULAS = {
-  individual: { hr_notes: 100 },
   ownTasks: { on_time_execution: 100 },
   stationQuality: { approved_quality: 70, issue_resolution: 30 },
   branchQuality: { approved_quality: 100 },
@@ -63,7 +63,6 @@ export type KpiGap =
   | 'FEW_TASKS'
   | 'FEW_REVIEWED'
   | 'AWAITING_REVIEW'
-  | 'FEW_HR_NOTES'
   | 'STATION_UNKNOWN'
   | 'NO_RESPONSIBILITY_PERIOD'
   | 'KPI_UNDECIDED'
@@ -316,11 +315,10 @@ const FEW: Record<KpiV2ComponentKey, KpiGap> = {
   approved_quality: 'FEW_REVIEWED',
   issue_resolution: 'FEW_TASKS',
   distribution: 'FEW_TASKS',
-  hr_notes: 'FEW_HR_NOTES',
 };
 
 /**
- * One result from tasks, issues and HR notes. The first weight is the anchor: without enough evidence for
+ * One result from tasks and issues. The first weight is the anchor: without enough evidence for
  * it there is no final number. Any other component below its minimum is left out and its weight is shared,
  * so having no violations is never a shortfall.
  */
@@ -328,8 +326,7 @@ function evaluate(
   occurrences: KpiOccurrence[],
   issues: KpiV2Issue[],
   ctx: EvalContext,
-  weights: Weights = KPI_V2_WEIGHTS,
-  notes: number[] = []
+  weights: Weights = KPI_V2_WEIGHTS
 ): KpiV2Evaluation {
   const counts: KpiV2Counts = {
     required: 0,
@@ -397,7 +394,6 @@ function evaluate(
     approved_quality: { sum: qualitySum / 100, n: qualityCount },
     issue_resolution: { sum: judged.filter(Boolean).length, n: judged.length },
     distribution: { sum: shared, n: shareable },
-    hr_notes: { sum: notes.reduce((a, b) => a + b, 0) / 10, n: notes.length },
   };
   const raw = (Object.entries(weights) as [KpiV2ComponentKey, number][]).map(([key, weight]) => {
     const { sum, n } = evidence[key];
@@ -525,7 +521,7 @@ export type KpiV2Result = KpiV2Evaluation & {
   formulaVersion: string;
   /** false: KPI is off for this person. Their work counts on the branch and they get no score. */
   rated: boolean;
-  /** People with KPI on: what `score` is made of. `counts` and `components` are their own tasks. */
+  /** People with KPI on: what `score` is made of. For an employee, the parts sent to the HRM, and `score` is null. `counts` and `components` are their own tasks. */
   parts: KpiPart[] | null;
   /** Shown whatever the score is, and never part of it. */
   criticalAlerts: CriticalAlert[];
@@ -554,8 +550,6 @@ export type KpiV2Input = {
   occurrences: KpiOccurrence[];
   /** Owners stored before the task window, by taskOccurrenceId. */
   owners?: Map<string, string>;
-  /** HR notes of the period, 0-10 each, by employee. */
-  notes?: Map<string, number[]>;
   issues: KpiV2Issue[];
   rules: SlaRule[];
   duty: DutySnapshot;
@@ -691,8 +685,8 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
       };
     });
   const inPeriod = (p: ResponsibilityPeriod) => p.from <= input.periodEnd && p.to >= input.periodStart;
-  const part = (key: KpiPartKey, tasks: KpiOccurrence[], own: KpiV2Issue[], notes?: number[]) =>
-    evaluate(tasks, own, ctx, PART_FORMULAS[key], notes);
+  const part = (key: KpiPartKey, tasks: KpiOccurrence[], own: KpiV2Issue[]) =>
+    evaluate(tasks, own, ctx, PART_FORMULAS[key]);
 
   const employeeParts = (id: string, own: KpiOccurrence[]) => {
     const shifts = (duty.employee.get(id) ?? []).filter((d) => d.status === 'working');
@@ -729,17 +723,16 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
     );
     if (shifts.length && !shifts.some((d) => d.jobGroup)) station.gaps.push('STATION_UNKNOWN');
     const w = KPI_V2_EMPLOYEE_WEIGHTS;
-    const combined = combineParts([
-      { key: 'individual', weight: w.individual, result: part('individual', [], [], input.notes?.get(id) ?? []) },
+    const parts = combineParts([
       { key: 'ownTasks', weight: w.ownTasks, result: part('ownTasks', own, []) },
       { key: 'stationQuality', weight: w.stationQuality, result: station },
     ]);
+    // The final score is the HRM's, so no total is made here. `reasonCode` says whether both parts are ready.
+    const combined = { ...parts, score: null, preliminaryScore: null };
     if (duty.state !== 'linked' || shifts.some((d) => d.day >= input.periodStart)) return combined;
     // Nobody published a shift for them, so there is nothing to rate.
     return {
       ...combined,
-      score: null,
-      preliminaryScore: null,
       reasonCode: 'INCOMPLETE' as const,
       gaps: [...new Set<KpiGap>(['NO_PUBLISHED_SHIFT', ...combined.gaps])],
     };

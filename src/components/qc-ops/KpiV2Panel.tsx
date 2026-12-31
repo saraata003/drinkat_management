@@ -41,6 +41,9 @@ const AR = {
     SOURCE_UNAVAILABLE: 'الـHR غير متصل، آخر نتيجة محفوظة',
     HRM_NOT_LINKED: 'بيانات غير كافية',
   },
+  partsReady: 'أجزاء QC مكتملة',
+  finalInHr: 'علامة الموظف النهائية تُحسب في نظام الـHR. نظام QC يعطي هذين الجزأين (60%)، والـHR يضيف الأداء الفردي والانضباط (40%).',
+  short: { ownTasks: 'المهام', stationQuality: 'المحطة' },
   notRated: 'لا يخضع للتقييم، وعمله محسوب على الفرع',
   gapsTitle: 'سبب عدم اكتمال النتيجة',
   gaps: {
@@ -50,7 +53,6 @@ const AR = {
     FEW_TASKS: 'عدد المهام أقل من الحد الأدنى',
     FEW_REVIEWED: 'عدد الفحوصات المراجَعة أقل من الحد الأدنى',
     AWAITING_REVIEW: 'فحوصات بانتظار مراجعة الجودة، ولا تخفض العلامة',
-    FEW_HR_NOTES: 'تقييمات الأداء والمهارات أقل من 3 هذا الشهر',
     STATION_UNKNOWN: 'محطة الموظف غير محددة',
     NO_RESPONSIBILITY_PERIOD: 'لا توجد فترة مسؤولية مسجّلة للمدير في الـHR',
     KPI_UNDECIDED: 'نوع الدوام غير محدد في الـHR، فلا نعرف إذا كان يخضع للتقييم',
@@ -58,7 +60,6 @@ const AR = {
     HRM_NOT_LINKED: 'الـHR غير مربوط بعد',
   },
   parts: {
-    individual: 'الأداء والمهارات والانضباط',
     ownTasks: 'تنفيذ مهامه الشخصية',
     stationQuality: 'جودة محطته خلال شفتاته',
     branchQuality: 'جودة الفرع',
@@ -71,7 +72,6 @@ const AR = {
     approved_quality: 'جودة الفحوصات المراجَعة',
     issue_resolution: 'معالجة المخالفات ضمن المهلة',
     distribution: 'مهام لها مسؤول محدد',
-    hr_notes: 'تقييمات الـHR',
   },
   evidence: 'من',
   noEvidence: 'لا بيانات، وزنه موزّع على الباقي',
@@ -159,6 +159,9 @@ const EN: typeof AR = {
     SOURCE_UNAVAILABLE: 'HR not reachable, last result kept',
     HRM_NOT_LINKED: 'Insufficient Data',
   },
+  partsReady: 'QC parts ready',
+  finalInHr: 'The final employee score is calculated in the HR system. QC gives these two parts (60%), and HR adds individual performance and discipline (40%).',
+  short: { ownTasks: 'Tasks', stationQuality: 'Station' },
   notRated: 'Not rated, work counts on the branch',
   gapsTitle: 'Why the result is not complete',
   gaps: {
@@ -168,7 +171,6 @@ const EN: typeof AR = {
     FEW_TASKS: 'Fewer tasks than the minimum',
     FEW_REVIEWED: 'Fewer reviewed checks than the minimum',
     AWAITING_REVIEW: 'Checks awaiting QC review. They do not lower the score',
-    FEW_HR_NOTES: 'Fewer than 3 performance and skills ratings this month',
     STATION_UNKNOWN: 'The station is not set',
     NO_RESPONSIBILITY_PERIOD: 'HR has no responsibility period for this manager',
     KPI_UNDECIDED: 'HR has not said if they are full time, so it is not known if they are rated',
@@ -176,7 +178,6 @@ const EN: typeof AR = {
     HRM_NOT_LINKED: 'HR is not linked yet',
   },
   parts: {
-    individual: 'Performance, skills and discipline',
     ownTasks: 'Own tasks carried out',
     stationQuality: 'Station quality during shifts',
     branchQuality: 'Branch quality',
@@ -189,7 +190,6 @@ const EN: typeof AR = {
     approved_quality: 'Quality of reviewed checks',
     issue_resolution: 'Violations resolved in time',
     distribution: 'Tasks with a named owner',
-    hr_notes: 'HR ratings',
   },
   evidence: 'of',
   noEvidence: 'No data, weight shared by the rest',
@@ -503,7 +503,8 @@ function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string;
   const [tasks, setTasks] = useState(false);
   const isPerson = person(row);
   const shown = row.score ?? row.preliminaryScore;
-  const reason = row.rated ? t.reasons[row.reasonCode as KpiReasonCode] : t.notRated;
+  const inHr = row.scope === 'employee' && row.rated;
+  const reason = inHr && row.reasonCode === 'OK' ? t.partsReady : row.rated ? t.reasons[row.reasonCode as KpiReasonCode] : t.notRated;
   const gaps = row.rated && row.score == null ? (row.gaps ?? []) : [];
   const alerts = row.criticalAlerts;
   const hasTasks = row.counts.required + row.counts.notDueYet + row.counts.excluded > 0;
@@ -519,11 +520,27 @@ function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string;
           <span className="block font-semibold text-app-primary">{name}</span>
           <span className="block text-xs text-app-muted">{isPerson ? `${row.branchName} · ${reason}` : reason}</span>
         </span>
-        <span
-          className={`shrink-0 text-2xl font-bold tabular-nums ${row.score == null ? 'text-app-muted' : 'text-app-primary'}`}
-        >
-          {shown == null ? '—' : shown.toFixed(0)}
-        </span>
+        {inHr && row.parts ? (
+          <span className="flex shrink-0 gap-4 text-center">
+            {(['ownTasks', 'stationQuality'] as const).map((key) => {
+              const p = row.parts!.find((x) => x.key === key);
+              return (
+                <span key={key}>
+                  <span className={`block text-lg font-bold tabular-nums ${p?.score == null ? 'text-app-muted' : 'text-app-primary'}`}>
+                    {(p?.score ?? p?.preliminaryScore)?.toFixed(0) ?? '—'}
+                  </span>
+                  <span className="block text-xs text-app-muted">{t.short[key]}</span>
+                </span>
+              );
+            })}
+          </span>
+        ) : (
+          <span
+            className={`shrink-0 text-2xl font-bold tabular-nums ${row.score == null ? 'text-app-muted' : 'text-app-primary'}`}
+          >
+            {shown == null ? '—' : shown.toFixed(0)}
+          </span>
+        )}
       </button>
       {alerts.length ? (
         <div className="mx-4 mb-3 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-200">
@@ -541,6 +558,7 @@ function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string;
       ) : null}
       {open ? (
         <div className="space-y-4 px-4 pb-4 text-sm">
+          {inHr ? <p className="text-app-muted">{t.finalInHr}</p> : null}
           {gaps.length ? (
             <div className="rounded-xl bg-gray-50 p-3 dark:bg-ios-dark-fill">
               <p className="font-semibold text-app-primary">{t.gapsTitle}</p>

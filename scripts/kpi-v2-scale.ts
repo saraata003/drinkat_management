@@ -142,7 +142,7 @@ async function main() {
     const own = mine.filter((r) => r.scope === 'employee' && r.branchId === `scale-b${i}`).reduce((n, r) => n + r.counts.required, 0);
     assert.equal(own, branch.counts.required, 'each task has one owner');
   }
-  assert.equal(mine.filter((r) => r.scope === 'employee' && r.score != null).length, BRANCHES * 4);
+  assert.equal(mine.filter((r) => r.scope === 'employee' && r.parts?.every((p) => p.score != null)).length, BRANCHES * 4);
   console.log('OK');
   await prisma.$disconnect();
 }

@@ -411,18 +411,18 @@ async function main() {
       assert.equal(issue('branch:evening').evidenceCount, 3);
       assert.equal(issue('branch:morning').evidenceCount, 0);
     });
-    check('الموظف: 40% أداء ومهارات، 30% مهامه، 30% جودة محطته', () => {
+    check('الموظف: QC يعطي 30% مهامه و30% جودة محطته، والعلامة النهائية في الـHR', () => {
       for (const key of ['am', 'pm', 'cook', 'noPhoto']) {
         const parts = r.get(key).parts!;
-        assert.deepEqual(parts.map((p) => p.weight), [40, 30, 30]);
-        const total = parts.reduce((n, p) => n + p.score! * p.weight, 0) / 100;
-        assert.ok(Math.abs(r.get(key).score! - total) <= 0.1, `${key}: ${r.get(key).score} / ${total}`);
+        assert.deepEqual(parts.map((p) => [p.key, p.weight]), [['ownTasks', 30], ['stationQuality', 30]]);
+        assert.ok(parts.every((p) => p.score != null), key);
+        assert.deepEqual([r.get(key).score, r.get(key).preliminaryScore, r.get(key).reasonCode], [null, null, 'OK']);
       }
     });
     check('فل تايم لا يصوّر وينفّذ مهامه: نتيجة كاملة بدون أي خصم', () => {
       assert.equal(r.part('noPhoto', 'ownTasks').score, 100);
       assert.equal(r.part('noPhoto', 'ownTasks').counts.required, 31);
-      assert.ok(r.get('noPhoto').score! > 90);
+      assert.equal(r.part('noPhoto', 'stationQuality').score, 100);
     });
     check('مدير لا يصوّر وفرعه جيد: 50/30/20 بدون صور', () => {
       assert.deepEqual(r.get('manager').parts!.map((p) => [p.key, p.weight]), [['branchQuality', 50], ['teamFollowUp', 30], ['correctiveActions', 20]]);
@@ -448,7 +448,7 @@ async function main() {
     });
     check('مراجعة QC متأخرة: لم تخفض العلامة قبل المراجعة', () => {
       assert.equal(waiting.get('am').counts.pendingQc, 5);
-      assert.equal(waiting.get('am').score, r.get('am').score);
+      for (const p of ['ownTasks', 'stationQuality']) assert.equal(waiting.part('am', p).score, r.part('am', p).score);
     });
     check('موظف نُقل بين فرعين: نتيجة واحدة من الفرعين', () => {
       assert.equal(r.get('cook').counts.required, 31);
@@ -464,7 +464,7 @@ async function main() {
       assert.ok(r.get('pm').parts!.every((p) => p.key === 'stationQuality' || p.components.every((c) => c.key !== 'issue_resolution')));
     });
     check('مهام قليلة جدًا: بيانات غير كافية وليست علامة عالية', () =>
-      assert.deepEqual([r.get('few').score, r.get('few').gaps], [null, ['FEW_TASKS']]));
+      assert.deepEqual([r.part('few', 'ownTasks').score, r.get('few').gaps], [null, ['FEW_TASKS']]));
     check('بدون شفت منشور: لا يمكن تقييمه، وليس صفرًا', () =>
       assert.deepEqual([r.get('noShift').score, r.get('noShift').preliminaryScore, r.get('noShift').gaps[0]], [null, null, 'NO_PUBLISHED_SHIFT']));
     check('الحساب التجريبي والمتوقف خارج النتائج', () => assert.deepEqual([r.get('test'), r.get('stopped')], [undefined, undefined]));
@@ -473,12 +473,12 @@ async function main() {
     const kept = await read();
     check('انقطاع الـAPI: آخر نتيجة صحيحة بقيت كما هي', () => {
       assert.equal(outage.changed, 0);
-      for (const [key, row] of r.map) assert.deepEqual([kept.get(key).score, kept.get(key).dataThrough], [row.score, row.dataThrough]);
+      for (const [key, row] of r.map) assert.deepEqual([kept.get(key).score, kept.get(key).parts, kept.get(key).dataThrough], [row.score, row.parts, row.dataThrough]);
     });
     await compute(at('2027-02-01', '14:00'), emptyDuty('not_linked'));
     const still = await read();
     check('فصل الربط بالخطأ: نتائج الموظفين والفروع لا تُمسح', () => {
-      for (const [key, row] of r.map) if (row.score != null) assert.equal(still.get(key).score, row.score, key);
+      for (const [key, row] of r.map) if (row.reasonCode === 'OK' && row.rated) assert.deepEqual([still.get(key).score, still.get(key).parts], [row.score, row.parts], key);
     });
     await compute(end);
     const again = await compute(end);

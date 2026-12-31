@@ -20,6 +20,7 @@ export default async function DashboardHome() {
   let qcHome = role === 'qc';
   let photoSubmissionsOn = false;
   let kpiScore: number | null = null;
+  let showKpi = true;
   if (userId) {
     try {
       const row = await prisma.user.findUnique({
@@ -52,6 +53,8 @@ export default async function DashboardHome() {
           if (isKpiV2Enabled()) {
             const [own] = await readKpiV2Results(prisma, { period: monthPeriodKey(), subjectId: row.employee.id });
             kpiScore = own?.score ?? own?.preliminaryScore ?? null;
+            // An employee's final score is in the HR system
+            showKpi = own?.scope !== 'employee';
           } else {
             const { periodKey } = resolveKpiPeriod('day');
             const explanation = await computeAndStoreEmployeeKpi(prisma, row.employee.id, periodKey);
@@ -82,6 +85,7 @@ export default async function DashboardHome() {
       qcHome={qcHome}
       photoSubmissionsOn={photoSubmissionsOn}
       kpiScore={kpiScore}
+      showKpi={showKpi}
     />
   );
 }

@@ -288,7 +288,7 @@ export async function loadKpiV2Input(
   const dayKeys = photoPeriodKeysForKpi(period);
   const bounds = kpiPeriodInstantBounds(period)!;
   const days = { from: dayKeys[0], to: dayKeys[dayKeys.length - 1] };
-  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows, settings, profiles, responsibilities, notes] = await Promise.all([
+  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows, settings, profiles, responsibilities] = await Promise.all([
     opts.duty ?? loadMonthDuty(prisma, days, opts.recordSync),
     prisma.kpiV2TaskOwner.findMany({
       where: { day: { gte: days.from, lte: days.to } },
@@ -326,18 +326,12 @@ export async function loadKpiV2Input(
     prisma.kpiV2EmployeeSetting.findMany({ select: { employeeId: true, enabled: true } }),
     prisma.kpiV2EmployeeAssignment.findMany(),
     prisma.kpiV2Responsibility.findMany(),
-    prisma.hrNote.findMany({
-      where: { createdAt: { gte: bounds.start, lt: bounds.end } },
-      select: { employeeId: true, score: true },
-    }),
   ]);
   const chosenTest = new Map(profiles.map((p) => [p.employeeId, p.testAccount]));
   const people = employees.filter(
     (e) => !isTestAccount({ name: e.name, email: e.user?.email }, chosenTest.get(e.id))
   );
   const stations = knownStations(profiles, responsibilities);
-  const noteScores = new Map<string, number[]>();
-  for (const n of notes) noteScores.set(n.employeeId, [...(noteScores.get(n.employeeId) ?? []), n.score]);
   const issues = issueRows.map(
     (i): KpiV2Issue => ({
       id: i.id,
@@ -366,7 +360,6 @@ export async function loadKpiV2Input(
     owners: new Map(ownerRows.map((r) => [r.taskOccurrenceId, r.employeeId])),
     issues,
     rules,
-    notes: noteScores,
     duty: withStations(duty, stations),
   };
 }

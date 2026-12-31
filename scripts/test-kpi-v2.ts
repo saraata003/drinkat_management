@@ -334,7 +334,7 @@ assert.equal(run({ occurrences: [task(dayOf(1), done(dayOf(1))), task(dayOf(1))]
 // 12. Before 2027 is archive
 assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '2026-12-31' }).branch.track, 'archive');
 
-// 12b. Full-time staff: 40% HR notes, 30% own tasks, 30% their station while they were on shift
+// 12b. Full-time staff: QC gives own tasks and their station on shift. The HRM makes the final score
 {
   const barista = { jobGroup: 'barista' };
   const own = DAYS.slice(0, 20).map((d, i) =>
@@ -346,15 +346,13 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
     employeeDays: DAYS.map((d, i) => works('e1', d, { ...barista, ...(i < 20 ? {} : { status: 'not_scheduled' }) })),
   });
   const owners = new Map(own.map((o) => [o.taskOccurrenceId, 'e1']));
-  const notes = new Map([['e1', [9, 8, 10]]]);
-  const input = { occurrences: [...own, ...shared, ...kitchen], owners, duty, notes };
+  const input = { occurrences: [...own, ...shared, ...kitchen], owners, duty };
   const e1 = run(input).get('e1');
   assert.deepEqual(e1.parts!.map((p) => [p.key, p.weight, p.score]), [
-    ['individual', 40, 90],
     ['ownTasks', 30, 80],
     ['stationQuality', 30, 100],
   ]);
-  assert.equal(e1.score, 90, 'days off and the other station do not count against them');
+  assert.deepEqual([e1.score, e1.preliminaryScore, e1.reasonCode], [null, null, 'OK'], 'both parts ready, no total from QC');
   assert.equal(e1.counts.required, 20, 'counts are their own tasks');
   assert.equal(e1.sharedTasksPerformed!.completed, 0, 'e1 sent no shared photo and loses nothing for it');
 
@@ -369,11 +367,10 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   assert.equal(r.get('e1').counts.required, 15);
   assert.equal(r.branch.counts.required, 51);
 
-  // Too few tasks, too few notes, no shift: no final number, and the reason is named
+  // Too few tasks, no shift: no final number, and the reason is named
   const gapsOf = (extra: Partial<KpiV2Input>) => run({ ...input, ...extra }).get('e1');
   const few = gapsOf({ occurrences: [...own.slice(0, 3), ...shared] });
-  assert.deepEqual([few.score, few.gaps], [null, ['FEW_TASKS']], 'three perfect tasks are not a high score');
-  assert.deepEqual(gapsOf({ notes: new Map([['e1', [10, 10]]]) }).gaps, ['FEW_HR_NOTES']);
+  assert.deepEqual([piece(few, 'ownTasks').score, few.gaps], [null, ['FEW_TASKS']], 'three perfect tasks are not a high score');
   const noShift = gapsOf({ duty: linked() });
   assert.deepEqual([noShift.score, noShift.preliminaryScore, noShift.gaps[0]], [null, null, 'NO_PUBLISHED_SHIFT']);
   assert.ok(gapsOf({ duty: linked({ employeeDays: DAYS.map((d) => works('e1', d)) }) }).gaps.includes('STATION_UNKNOWN'));
@@ -390,7 +387,7 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   assert.equal(stationIssues({ assigneeEmployeeId: 'e2', proven: true }).score, null, 'proved to be a colleague');
   assert.equal(stationIssues({ assigneeEmployeeId: 'e1', proven: true, station: null }).score, 0);
   const evening = [1, 2, 3].map((n) => issue(n, { resolvedAt: null, station: 'barista', createdAt: at(dayOf(n), '20:00') }));
-  assert.equal(run({ ...input, issues: evening }).get('e1').score, 90, 'an evening violation never reaches the morning shift');
+  assert.equal(piece(run({ ...input, issues: evening }).get('e1'), 'stationQuality').score, 100, 'an evening violation never reaches the morning shift');
   const levels = run({ ...input, issues: evening });
   const area = (id: string) => levels.results.find((x) => x.subjectId === id)!;
   assert.equal(part(area('A:morning'), 'issue_resolution').score, null);
@@ -674,7 +671,10 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
   });
   assert.deepEqual([feed.apiVersion, feed.revision, feed.periodStart, feed.periodEnd], [2, 14, dayOf(1), dayOf(31)]);
   const e1 = feed.employees.find((e) => e.employeeId === 'e1')!;
-  assert.deepEqual([e1.score, e1.scoreStatus, e1.reasonCode], [null, 'not_rated', 'INCOMPLETE']);
+  assert.deepEqual([e1.score, e1.scoreStatus, e1.reasonCode], [null, 'parts_only', 'INCOMPLETE']);
+  assert.deepEqual([e1.finalScoreBy, e1.qcPartsStatus, e1.hrmWeight, e1.weights], ['HRM', 'not_rated', 40, { personal: 30, station: 30 }]);
+  const boss = feed.employees.find((e) => e.employeeId === 'm1')!;
+  assert.deepEqual([boss.finalScoreBy, boss.hrmWeight, boss.scoreStatus], [null, null, 'published']);
   assert.equal(e1.comparison.legacy.score, 40);
   assert.equal(e1.quality.branch!.score, full.branch.score);
   const branchRow = feed.branches[0];
@@ -685,7 +685,7 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
   assert.equal(branchRow.quality.evidenceCoverage, 80, 'no issues: a fifth of the formula has no evidence');
   assert.deepEqual(branchRow.leaders.map((l) => l.employeeId), ['m1', 'm2']);
   assert.deepEqual(branchRow.periods.map((p) => p.quality.score), [100, 0]);
-  assert.doesNotMatch(JSON.stringify(feed).replaceAll('FEW_HR_NOTES', ''), /salary|contact|phone|note/i);
+  assert.doesNotMatch(JSON.stringify(feed), /salary|contact|phone|note/i);
 }
 
 async function hrmTests() {
@@ -800,7 +800,6 @@ async function outageTest() {
     kpiV2EmployeeSetting: none,
     kpiV2EmployeeAssignment: none,
     kpiV2Responsibility: none,
-    hrNote: none,
     kpiV2Result: {
       findMany: async ({ select }: { select: object }) =>
         'contentHash' in select ? [] : [{ resultId: 'branch:A:2027-01' }, { resultId: 'company:company:2027-01' }],

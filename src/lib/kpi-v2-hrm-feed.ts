@@ -1,4 +1,4 @@
-import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION, type KpiPartKey, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
+import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION, KPI_V2_HRM_WEIGHT, type KpiPartKey, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
 import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
 
 /** Stored v2 results in the shape the HRM reads. Pure: nothing is calculated again here. */
@@ -35,6 +35,25 @@ function quality(r: Rated) {
     notDueYet: r.counts.notDueYet,
   };
 }
+
+/** Names of a person's parts in `quality` and `weights`. */
+const PART_NAMES: Record<KpiPartKey, string> = {
+  ownTasks: 'personal',
+  stationQuality: 'station',
+  branchQuality: 'branchQuality',
+  teamFollowUp: 'teamFollowUp',
+  correctiveActions: 'correctiveActions',
+};
+
+/** Whether what QC supplies is final. An employee's own `score` is always null: the HRM makes it. */
+const readiness = (r: StoredKpiV2) =>
+  !r.rated || !r.parts
+    ? 'not_rated'
+    : r.reasonCode === 'OK'
+      ? 'published'
+      : r.parts.some((p) => p.score != null || p.preliminaryScore != null)
+        ? 'provisional'
+        : 'not_rated';
 
 const partOf = (r: StoredKpiV2, key: KpiPartKey) => r.parts?.find((p) => p.key === key);
 const partQuality = (r: StoredKpiV2, key: KpiPartKey) => {
@@ -92,8 +111,11 @@ export function buildHrKpiV2Feed(input: {
           resultId: r.resultId,
           revision: r.revision,
           track: r.track,
+          /** HRM: QC sends parts only and `score` is null. null: not decided for managers yet. */
+          finalScoreBy: r.scope === 'employee' ? ('HRM' as const) : null,
           score: r.score,
-          scoreStatus: scoreStatusOf(r),
+          scoreStatus: r.scope === 'employee' ? (r.rated ? 'parts_only' : 'not_rated') : scoreStatusOf(r),
+          qcPartsStatus: readiness(r),
           preliminaryScore: r.preliminaryScore,
           evidenceCoverage: coveragePercent(r.evidenceCoverage),
           reasonCode: r.reasonCode,
@@ -102,9 +124,10 @@ export function buildHrKpiV2Feed(input: {
           dataThrough: r.dataThrough,
           components: r.components,
           rated: r.rated,
-          weights: r.parts ? Object.fromEntries(r.parts.map((p) => [p.key, p.weight])) : null,
+          weights: r.parts ? Object.fromEntries(r.parts.map((p) => [PART_NAMES[p.key], p.weight])) : null,
+          /** Percent of the final score that the HRM adds itself. */
+          hrmWeight: r.scope === 'employee' && r.rated ? KPI_V2_HRM_WEIGHT : null,
           quality: {
-            individual: partQuality(r, 'individual'),
             personal: r.scope === 'employee' ? quality(partOf(r, 'ownTasks') ?? r) : null,
             station: partQuality(r, 'stationQuality'),
             branch: branch ? quality(branch) : null,

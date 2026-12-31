@@ -134,6 +134,7 @@ export function DashboardHomeContent({
   qcHome = false,
   photoSubmissionsOn = false,
   kpiScore = null,
+  showKpi = true,
 }: {
   email: string;
   role: string;
@@ -142,6 +143,7 @@ export function DashboardHomeContent({
   qcHome?: boolean;
   photoSubmissionsOn?: boolean;
   kpiScore?: number | null;
+  showKpi?: boolean;
 }) {
   const { t } = useLanguage();
   const tiles = getDashboardHomeTiles({ role, hrKpiReviewer, qcHome, photoSubmissionsOn });
@@ -153,10 +155,12 @@ export function DashboardHomeContent({
           <span className="font-semibold text-app-secondary">{t.dashboard.welcomeWord}</span>{' '}
           <span className="font-extrabold text-app-primary">{displayName}</span>
         </h1>
-        <p className="text-lg font-semibold text-app-primary">
-          {t.dashboard.yourKpi}{' '}
-          <span className="tabular-nums">{kpiScore == null ? '—' : kpiScore.toFixed(0)}</span>
-        </p>
+        {showKpi ? (
+          <p className="text-lg font-semibold text-app-primary">
+            {t.dashboard.yourKpi}{' '}
+            <span className="tabular-nums">{kpiScore == null ? '—' : kpiScore.toFixed(0)}</span>
+          </p>
+        ) : null}
         <p className="text-sm text-app-secondary">
           {tiles.length > 0
             ? t.dashboard.staffHomeHint
