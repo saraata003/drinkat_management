@@ -776,6 +776,8 @@ async function hrmTests() {
   assert.equal(calls.length, 1, 'read again within five minutes comes from memory');
   await fetchHrmDuty(days, { ...ok, now: 400_000 });
   assert.equal(calls.length, 2);
+  const second = await fetchHrmDuty(days, { ...ok, url: 'https://hrm2.test', fetcher: answer(200, hrmBody({ apiVersion: 2 })) });
+  assert.equal(typeof second, 'object', 'version 2 only adds fields');
 
   // 15. Owners: stored before the window, fixed after it opens, changed only if the shift changes
   const shot = (n: number) =>

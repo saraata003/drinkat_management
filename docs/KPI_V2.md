@@ -151,7 +151,7 @@ An HRM id that equals an id here needs no link. Until a branch is linked, its re
 
 `shiftOccurrenceId` on a day is stored with the task owner. At most 31 days a call, so the eve of the month is read apart.
 
-Optional fields per employee, asked for on 30/12/2026 and unknown until the HRM sends them: `employmentType` (`full_time`, `part_time`; any other value is unknown), `active`, `jobTitle` or `jobTitleKey`, `station`. A day can carry its own `station`.
+`apiVersion` 1 and 2 are read. Version 2 (31/12/2026) adds, per employee: `employmentType` (`full_time`, `part_time`; `contract` and `temporary` leave the rating undecided until chosen here), `active`, `jobTitleKey`, `jobTitle` (shown only) and `station`. The HRM plans a fixed `stationId`; it wins over `station` as soon as it is sent. A day can carry its own.
 
 ## Before switching on
 

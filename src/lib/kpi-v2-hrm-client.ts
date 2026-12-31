@@ -40,6 +40,8 @@ type HrmDutyResponse = {
     jobTitle?: string | null;
     jobTitleKey?: string | null;
     station?: string | null;
+    /** Planned: a fixed id from the HRM's station list. */
+    stationId?: string | null;
     days: {
       date: string;
       branchId: string | null;
@@ -49,6 +51,7 @@ type HrmDutyResponse = {
       overnight?: boolean;
       /** This day's station, when it differs. */
       station?: string | null;
+      stationId?: string | null;
       /** Stable per person and day. `shiftId` is only the template's, so it is second choice. */
       shiftOccurrenceId?: string | null;
       shiftId?: string | null;
@@ -109,7 +112,7 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
         day: d.date,
         status,
         branchId,
-        jobGroup: stationIdOf(ids.stations, d.station ?? e.station, e.jobTitleKey),
+        jobGroup: stationIdOf(ids.stations, d.stationId ?? d.station ?? e.stationId ?? e.station, e.jobTitleKey),
         shiftStartAt: ammanInstant(d.date, d.shiftStart),
         shiftEndAt: ammanInstant(d.date, d.shiftEnd, endsNextDay ? 1 : 0),
         shiftId: d.shiftOccurrenceId ?? d.shiftId ?? undefined,
@@ -146,7 +149,8 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
 function isDutyResponse(body: unknown): body is HrmDutyResponse {
   const b = body as HrmDutyResponse | null;
   return (
-    b?.apiVersion === 1 &&
+    // 2 adds fields to 1 and changes none.
+    (b?.apiVersion === 1 || b?.apiVersion === 2) &&
     Array.isArray(b.employees) &&
     b.employees.every((e) => Array.isArray(e?.days)) &&
     Array.isArray(b.branches) &&
@@ -273,7 +277,7 @@ export async function loadDutySnapshot(
             linkedBranches: body.branches.filter((b) => ids!.branches[b.branchId]).length,
             onDutyDays: worked.length,
             withEmploymentType: body.employees.filter((e) => e.employmentType).length,
-            withStation: body.employees.filter((e) => stationIdOf(ids!.stations, e.station, e.jobTitleKey)).length,
+            withStation: body.employees.filter((e) => stationIdOf(ids!.stations, e.stationId ?? e.station, e.jobTitleKey)).length,
             withJobTitle: body.employees.filter((e) => e.jobTitle || e.jobTitleKey).length,
             withShiftId: worked.filter((d) => d.shiftOccurrenceId ?? d.shiftId).length,
           },
