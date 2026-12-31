@@ -75,7 +75,7 @@ GET /api/integrations/hr/kpi/v2/tasks?period=2027-01&branchId=...[&limit=500][&c
 
 The first returns the latest stored results. The second lists the tasks behind a branch month, read live; follow `nextCursor` until it is `null`.
 
-Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in the answer changes), `generatedAt`, `period`, `periodStart`, `periodEnd`, `dataThrough` (the oldest among the results), `calibration` (`from`, `to`), `employees[]`, `branches[]`.
+Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in the answer changes), `generatedAt`, `period`, `periodStart`, `periodEnd`, `dataThrough` (the oldest among the results), `calibration` (`from`, `to`), `dutyBasis` (`published_shift`), `employees[]`, `branches[]`.
 
 | `employees[]` | Meaning |
 | --- | --- |
@@ -96,19 +96,20 @@ Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in 
 | `quality.branchQuality`, `quality.teamFollowUp`, `quality.correctiveActions` | the three parts QC supplies for a manager |
 | `insufficientData` | the reasons behind a missing number, see `gaps` above |
 | `quality.branch` | the whole branch month, for context. Not used in the person's score |
-| `comparison` | v1 score (`legacy`) next to v2 (`current`) |
 | `responsibilityPeriods` | leaders: branch result for their own dates only. `startUnknown`: the HRM has no start date, so it counts from the start of the period |
 | `criticalViolations` | listed whatever the score is, with `issueId` and `taskOccurrenceId` |
 
-`employees[].stationIds` lists the stations of their published shifts.
+`employees[].stationIds` lists the stations of their published shifts, and `stationRefs` the HRM's references for them.
+
+**`stationRef`** is the HRM's fixed id for one station of one branch (`stn-meu-kitchen`). It is in `stationRefs`, in every violation and in every task, next to `stationId`. `null`: no station, or the HRM has not listed it. The list is kept from the last good read (`hrm_stations:v1`).
 
 `branches[]` has `branchId`, `name`, `quality`, `criticalViolations`, `violations[]`, `leaders[]` (`employeeId`, `from`, `to`) and `periods[]` (the branch result for each leader's dates).
 
 Each quality block has `score`, `status` (`published`, `provisional` or `not_rated`), `reasonCode`, `preliminaryScore`, `evidenceCoverage`, `required`, `done`, `reviewed`, `awaitingReview`, `late`, `missed`, `notDueYet`, `notApplicable`, `missingDutyData`, `timeliness` (`score`, `onTime`, `late`, `missed`), `evidence` (`score`, `approved`, `rejected`, `awaitingReview`) and `violations` (`fixed_in_time`, `fixed_late`, `overdue`, `within_deadline`: counts).
 
-`branches[].violations[]` lists each violation once: `issueId`, `taskOccurrenceId`, `questionKey`, `label`, `severity`, `stationId`, `shift`, `employeeId` (only where responsibility was approved), `openedAt`, `deadlineAt`, `fixedAt`, `verified`, `state`. They are already inside the QC scores, so the HRM must not deduct them again.
+`branches[].violations[]` lists each violation once: `issueId`, `taskOccurrenceId`, `questionKey`, `label`, `severity`, `stationId`, `stationRef`, `shift`, `employeeId` (only where responsibility was approved), `openedAt`, `deadlineAt`, `fixedAt`, `verified`, `state`. They are already inside the QC scores, so the HRM must not deduct them again.
 
-In `/tasks`, `stationId` and `evidenceId` (the submission) come with each task, and `taskOccurrenceId` is stable: the same task on the same day always has the same id.
+In `/tasks`, `stationId`, `stationRef` and `evidenceId` (the submission) come with each task, and `taskOccurrenceId` is stable: the same task on the same day always has the same id.
 
 | `reasonCode` | Meaning |
 | --- | --- |
@@ -123,7 +124,11 @@ When the HRM is down or its settings are lost, results already stored stay as th
 
 While a month runs, its row is replaced. After it ends, every revision is kept, so a late review or a formula change can be traced. Cron recalculates this month and last month hourly.
 
-API v1 is for display and comparison only.
+API v1 is for display only, with the old formula. While v2 is on it answers 409 for 2027, so each month has one source.
+
+**Scheduled is not attended.** QC reads published shifts only, never clock-ins. Somebody scheduled who did not come, with no leave recorded, keeps their tasks as missed; lateness and absence themselves are scored in the HRM's 40 only.
+
+**Part-time staff are not rated here.** `rated` is `false`, `scoreStatus` `not_rated`, `weights` and `hrmWeight` `null`, and no part has a score. Their work counts on the branch and shows in `sharedTasksPerformed`. If the HRM rates them, that is its own rating and takes nothing from QC.
 
 ## What is read from the HRM
 
@@ -144,7 +149,7 @@ API v1 is for display and comparison only.
 { "employees": { "<HRM id>": "<id here>" }, "branches": { "<HRM id>": "<id here>" } }
 ```
 
-Station ids are `barista` and `kitchen` in both systems and never change. Any other value is unknown; names and titles are never read. The HRM also sends `stationRef`, its own id for a station of one branch; branch and station already say the same, so it is not stored.
+A station is read from `stationRef` only, looked up in the HRM's `stations[]`, and only in the branch it belongs to. A reference that is not listed, or of another branch, leaves the station unknown. Names and titles are never read. Here a station is `barista` or `kitchen`.
 
 **Only linked ids leave.** Both feeds answer for the people and branches saved in this row and nobody else. Without the row they are empty, and `/tasks` answers 404 for a branch that is not linked. A person who is not linked shows as `null` in a task or violation.
 
@@ -152,7 +157,7 @@ An HRM id that equals an id here needs no link. Until a branch is linked, its re
 
 `shiftOccurrenceId` on a day is stored with the task owner. At most 31 days a call, so the eve of the month is read apart.
 
-`apiVersion` 1 and 2 are read. Version 2 (31/12/2026) adds, per employee: `employmentType` (`full_time`, `part_time`; `contract` and `temporary` leave the rating undecided until chosen here), `active`, `jobTitleKey`, `jobTitle` (shown only) and `stationId`. Each day has its own `stationId`, which the HRM takes from the roster, then the employee's file, then the title; `null` there means no station that day.
+Only `apiVersion` 2 is read. Per employee: `employmentType` (`full_time`, `part_time`; `contract` and `temporary` leave the rating undecided until chosen here), `active`, `jobTitleKey`, `jobTitle` (shown only) and `stationRef`. Each day has its own `stationRef`, which the HRM takes from the roster, then the employee's file, then the title; `null` there means no station that day.
 
 ## Before switching on
 

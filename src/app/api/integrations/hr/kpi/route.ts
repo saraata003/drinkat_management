@@ -24,6 +24,10 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
       { status: 400 }
     );
   }
+  // One source for each month: from 2027 on, v2 alone once it is on.
+  if (isKpiV2Enabled() && period.periodKey >= '2027') {
+    return Response.json({ error: 'From 2027-01 read /api/integrations/hr/kpi/v2' }, { status: 409 });
+  }
   const employeeId = params.get('employeeId')?.trim() || undefined;
   const branchId = params.get('branchId')?.trim() || undefined;
   const { range, periodKey } = period;

@@ -602,6 +602,8 @@ export type KpiV2Result = KpiV2Evaluation & {
   violationList?: KpiV2Violation[];
   /** Employees: the stations of their published shifts. */
   stationIds?: string[];
+  /** The HRM's references for the same stations, one per branch worked in. */
+  stationRefs?: string[];
   /** Shared branch tasks this person carried out. Recorded, not scored. */
   sharedTasksPerformed: { completed: number; approved: number; rejected: number } | null;
   responsibilityPeriods: (ResponsibilityPeriod & {
@@ -925,7 +927,10 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
       ...personScore(e.id, scope, own),
       criticalAlerts: alerts(issues.filter((i) => i.proven && i.assigneeEmployeeId === e.id)),
       ...(scope === 'employee'
-        ? { stationIds: STATIONS.filter((s) => shiftsOf(e.id).some((d) => d.jobGroup === s)) }
+        ? {
+            stationIds: STATIONS.filter((s) => shiftsOf(e.id).some((d) => d.jobGroup === s)),
+            stationRefs: [...new Set(shiftsOf(e.id).flatMap((d) => d.stationRef ?? []))].sort(),
+          }
         : {}),
       sharedTasksPerformed: {
         completed: performed.length,

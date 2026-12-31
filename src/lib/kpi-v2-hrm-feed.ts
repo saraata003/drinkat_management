@@ -4,8 +4,6 @@ import type { LinkedIds } from '@/lib/kpi-v2-hrm-client';
 
 /** Stored v2 results in the shape the HRM reads. Pure: nothing is calculated again here. */
 
-export const LEGACY_FORMULA_VERSION = 'legacy-v1';
-
 type Rated = Pick<KpiV2Evaluation, 'score' | 'preliminaryScore' | 'reasonCode' | 'counts' | 'evidenceCoverage'> &
   Partial<Pick<KpiV2Evaluation, 'gaps' | 'evidenceQuality' | 'violations'>>;
 
@@ -108,9 +106,8 @@ export function buildHrKpiV2Feed(input: {
   results: StoredKpiV2[];
   branches: { id: string; name: string }[];
   employees: { id: string; name: string; role: string; status: string }[];
-  /** v1 score per employee, for comparison only. */
-  legacy: Map<string, number | null>;
   linked: LinkedIds;
+  stationRef: (branchId: string, stationId: string | null) => string | null;
 }) {
   const { linked } = input;
   const isPerson = (r: StoredKpiV2) => r.scope === 'employee' || r.scope === 'leader';
@@ -133,6 +130,8 @@ export function buildHrKpiV2Feed(input: {
     dataThrough: results.reduce<string | null>((min, r) => (!min || r.dataThrough < min ? r.dataThrough : min), null),
     timeZone: 'Asia/Amman',
     employmentDecisionUse: false,
+    /** Who was on duty comes from published shifts. Clock-ins are not read: attendance is scored in the HRM only. */
+    dutyBasis: 'published_shift' as const,
     /** Days watched to adjust the rules. No action may be based on them. */
     calibration: KPI_V2_CALIBRATION,
     employees: results
@@ -146,6 +145,7 @@ export function buildHrKpiV2Feed(input: {
           role: e?.role ?? null,
           employeeStatus: e?.status ?? null,
           stationIds: r.stationIds ?? [],
+          stationRefs: r.stationRefs ?? [],
           branch: { id: r.branchId, name: branchName.get(r.branchId) ?? null },
           resultId: r.resultId,
           revision: r.revision,
@@ -174,10 +174,6 @@ export function buildHrKpiV2Feed(input: {
             teamFollowUp: partQuality(r, 'teamFollowUp'),
             correctiveActions: partQuality(r, 'correctiveActions'),
           },
-          comparison: {
-            legacy: { score: input.legacy.get(r.subjectId) ?? null, formulaVersion: LEGACY_FORMULA_VERSION },
-            current: { score: r.score, formulaVersion: r.formulaVersion },
-          },
           sharedTasksPerformed: r.sharedTasksPerformed,
           criticalViolations: r.criticalAlerts,
           responsibilityPeriods: r.responsibilityPeriods.filter((p) => linked.branches.has(p.branchId)).map((p) => ({
@@ -201,6 +197,7 @@ export function buildHrKpiV2Feed(input: {
       criticalViolations: r.criticalAlerts,
       violations: (r.violationList ?? []).map((v) => ({
         ...v,
+        stationRef: input.stationRef(r.subjectId, v.stationId),
         employeeId: v.employeeId && linked.employees.has(v.employeeId) ? v.employeeId : null,
       })),
       leaders: r.responsibilityPeriods.filter((p) => linked.employees.has(p.employeeId)).map((p) => ({ employeeId: p.employeeId, from: p.from, to: p.to })),

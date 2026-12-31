@@ -32,14 +32,16 @@ const STATUS: Record<string, DutyDayStatus> = {
 
 type HrmDutyResponse = {
   apiVersion: number;
+  /** The HRM's fixed stations: `stationRef` is one station of one branch. */
+  stations: { stationRef: string; stationId: string; branchId: string }[];
   employees: {
     employeeId: string;
     employmentType?: string | null;
     active?: boolean | null;
     jobTitle?: string | null;
     jobTitleKey?: string | null;
-    /** `barista` or `kitchen`. null: managers, cashiers and others without a station. */
-    stationId?: string | null;
+    /** null: managers, cashiers and others without a station. */
+    stationRef?: string | null;
     days: {
       date: string;
       branchId: string | null;
@@ -48,7 +50,7 @@ type HrmDutyResponse = {
       shiftEnd: string | null;
       overnight?: boolean;
       /** That day's station, already settled by the HRM: roster first, then the employee's file, then the title. */
-      stationId?: string | null;
+      stationRef?: string | null;
       /** Stable per person and day. `shiftId` is only the template's, so it is second choice. */
       shiftOccurrenceId?: string | null;
       shiftId?: string | null;
@@ -64,9 +66,16 @@ export type HrmIdMap = { employees: Record<string, string>; branches: Record<str
 const ammanInstant = (day: string, hm: string, addDays = 0) =>
   new Date(new Date(`${day}T${hm}:00+03:00`).getTime() + addDays * 86_400_000);
 
-/** Both systems use the same station ids. Names and titles are never read; any other value is unknown. */
-export const stationIdOf = (stationId: string | null | undefined): StationKey | undefined =>
-  STATIONS.find((s) => s === stationId);
+/** By the HRM's own reference only, and only in the branch it belongs to. Names and titles are never read. */
+export function stationByRef(
+  stations: HrmDutyResponse['stations'],
+  ref: string | null | undefined,
+  hrmBranchId?: string | null
+): StationKey | undefined {
+  const found = ref ? stations.find((s) => s.stationRef === ref) : undefined;
+  if (!found || (hrmBranchId && found.branchId !== hrmBranchId)) return undefined;
+  return STATIONS.find((s) => s === found.stationId);
+}
 
 /**
  * HRM response to the shape the engine reads. Anything unknown (an unlinked person, a status we do not
@@ -94,13 +103,16 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
         continue;
       }
       if (!d.shiftStart || !d.shiftEnd) continue;
+      const ref = d.stationRef === undefined ? e.stationRef : d.stationRef;
+      const station = stationByRef(body.stations, ref, d.branchId);
       const endsNextDay = d.overnight === true || d.shiftEnd <= d.shiftStart;
       employeeDays.push({
         employeeId,
         day: d.date,
         status,
         branchId,
-        jobGroup: stationIdOf(d.stationId === undefined ? e.stationId : d.stationId),
+        jobGroup: station,
+        ...(station && ref ? { stationRef: ref } : {}),
         shiftStartAt: ammanInstant(d.date, d.shiftStart),
         shiftEndAt: ammanInstant(d.date, d.shiftEnd, endsNextDay ? 1 : 0),
         shiftId: d.shiftOccurrenceId ?? d.shiftId ?? undefined,
@@ -137,8 +149,8 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
 function isDutyResponse(body: unknown): body is HrmDutyResponse {
   const b = body as HrmDutyResponse | null;
   return (
-    // 2 adds fields to 1 and changes none.
-    (b?.apiVersion === 1 || b?.apiVersion === 2) &&
+    b?.apiVersion === 2 &&
+    Array.isArray(b.stations) &&
     Array.isArray(b.employees) &&
     b.employees.every((e) => Array.isArray(e?.days)) &&
     Array.isArray(b.branches) &&
@@ -216,6 +228,18 @@ export async function loadHrmIdMap(prisma: PrismaClient): Promise<HrmIdMap> {
   };
 }
 
+/** QcAppConfig row with the HRM's stations, from its last good answer: {"<stationRef>":{"branchId":"<here>","stationId":"barista"}} */
+export const HRM_STATIONS_KEY = 'hrm_stations:v1';
+type SavedStations = Record<string, { branchId: string; stationId: string }>;
+
+/** The HRM's reference for a station of a branch here, or null. Read from the saved list, so an outage changes nothing. */
+export async function loadStationRefs(prisma: PrismaClient) {
+  const row = await prisma.qcAppConfig.findUnique({ where: { key: HRM_STATIONS_KEY } });
+  const saved = JSON.parse(row?.value ?? '{}') as SavedStations;
+  const refs = new Map(Object.entries(saved).map(([ref, s]) => [`${s.branchId}:${s.stationId}`, ref]));
+  return (branchId: string, stationId: string | null) => refs.get(`${branchId}:${stationId}`) ?? null;
+}
+
 /** QcAppConfig row with the state of the HRM link. Counts only: no names, no key. */
 export const HRM_SYNC_KEY = 'hrm_sync:v1';
 
@@ -257,6 +281,15 @@ export async function loadDutySnapshot(
   const body = await fetchHrmDuty(days);
   const failed = typeof body === 'string';
   const ids = failed ? null : await loadHrmIdMap(prisma);
+  if (record && !failed) {
+    const stations: SavedStations = {};
+    for (const s of body.stations) {
+      const branchId = ids!.branches[s.branchId];
+      if (branchId) stations[s.stationRef] = { branchId, stationId: s.stationId };
+    }
+    const value = JSON.stringify(stations);
+    await prisma.qcAppConfig.upsert({ where: { key: HRM_STATIONS_KEY }, create: { key: HRM_STATIONS_KEY, value }, update: { value } });
+  }
   if (record) {
     const before = await readHrmSync(prisma);
     const now = new Date().toISOString();
@@ -275,7 +308,7 @@ export async function loadDutySnapshot(
             linkedBranches: body.branches.filter((b) => ids!.branches[b.branchId]).length,
             onDutyDays: worked.length,
             withEmploymentType: body.employees.filter((e) => e.employmentType).length,
-            withStation: body.employees.filter((e) => stationIdOf(e.stationId)).length,
+            withStation: body.employees.filter((e) => stationByRef(body.stations, e.stationRef)).length,
             withJobTitle: body.employees.filter((e) => e.jobTitle || e.jobTitleKey).length,
             withShiftId: worked.filter((d) => d.shiftOccurrenceId ?? d.shiftId).length,
           },

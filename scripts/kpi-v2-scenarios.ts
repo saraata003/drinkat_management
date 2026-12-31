@@ -249,7 +249,7 @@ async function seed(prisma: PrismaClient) {
   }
 }
 
-type HrmDay = { date: string; branchId: string; status: string; shiftStart: string | null; shiftEnd: string | null; shiftOccurrenceId?: string };
+type HrmDay = { date: string; branchId: string; status: string; shiftStart: string | null; shiftEnd: string | null; stationRef?: string | null; shiftOccurrenceId?: string };
 
 /** What the HRM would answer once it publishes shifts and sends employment type and station. */
 function hrmAnswer(swapped = false) {
@@ -257,10 +257,11 @@ function hrmAnswer(swapped = false) {
   return toDutySnapshot(
     {
       apiVersion: 2,
+      stations: ['A', 'B'].flatMap((branchId) => ['barista', 'kitchen'].map((stationId) => ({ stationRef: `stn-${branchId}-${stationId}`, stationId, branchId }))),
       employees: people.map((p) => ({
         employeeId: p.key,
         employmentType: p.type,
-        stationId: p.station ?? null,
+        stationRef: p.station ? `stn-${p.home ?? 'A'}-${p.station}` : null,
         active: true,
         // The 31st of December too: its night shift runs into the 1st.
         days: ['2026-12-31', ...DAYS].flatMap((date, n): HrmDay[] => {
@@ -268,7 +269,7 @@ function hrmAnswer(swapped = false) {
           if (!duty) return [];
           if (duty === 'leave') return [{ date, branchId: 'A', status: 'approved_leave', shiftStart: null, shiftEnd: null }];
           const [shiftStart, shiftEnd, branch = p.home ?? 'A'] = duty;
-          return [{ date, branchId: branch, status: 'on_duty', shiftStart, shiftEnd, shiftOccurrenceId: `${p.key}:${date}` }];
+          return [{ date, branchId: branch, status: 'on_duty', shiftStart, shiftEnd, stationRef: p.station ? `stn-${branch}-${p.station}` : null, shiftOccurrenceId: `${p.key}:${date}` }];
         }),
       })),
       // As the HRM answers today: no opening calendar.

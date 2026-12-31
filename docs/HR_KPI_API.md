@@ -1,6 +1,6 @@
 # HR KPI API
 
-Read-only feed that lets an external HR system read employee KPI scores. For display and comparison only: ratings from 1/1/2027 come from [v2](KPI_V2.md).
+Read-only feed that lets an external HR system read employee KPI scores. For display only: ratings from 1/1/2027 come from [v2](KPI_V2.md), and while v2 is on this answers 409 for 2027.
 
 ```
 GET /api/integrations/hr/kpi?period=2026-12

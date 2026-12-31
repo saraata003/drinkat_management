@@ -16,7 +16,7 @@ import {
   type KpiV2Input,
   type KpiV2Issue,
 } from '../src/lib/kpi-v2-engine';
-import { fetchHrmDuty, stationIdOf, toDutySnapshot } from '../src/lib/kpi-v2-hrm-client';
+import { fetchHrmDuty, stationByRef, toDutySnapshot } from '../src/lib/kpi-v2-hrm-client';
 import { DEFAULT_MINIMUMS, minimumFor, minimumsSchema } from '../src/lib/kpi-v2-minimums';
 import { buildHrKpiV2Feed } from '../src/lib/kpi-v2-hrm-feed';
 import {
@@ -105,6 +105,8 @@ function run(extra: Partial<KpiV2Input>) {
 const piece = (r: { parts: KpiPart[] | null }, key: KpiPartKey) => r.parts!.find((p) => p.key === key)!;
 const part = (r: { components: { key: string; score: number | null; counted: boolean }[] }, key: string) =>
   r.components.find((c) => c.key === key)!;
+
+const STATION_LIST = ['barista', 'kitchen'].map((stationId) => ({ stationRef: `stn-a-${stationId}`, stationId, branchId: 'h-A' }));
 
 // 1. Classification
 assert.equal(classifyTaskScope({ role: null, namedEmployeeRole: null }), 'branch');
@@ -491,13 +493,13 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   assert.deepEqual(give([works('e1', dayOf(5)), night], split, midnight), ['e2', null], 'after midnight is still the evening shift');
   assert.deepEqual(
     [
-      stationIdOf('barista'),
-      stationIdOf('kitchen'),
-      stationIdOf(null),
-      stationIdOf('Barista station'),
+      stationByRef(STATION_LIST, 'stn-a-kitchen', 'h-A'),
+      stationByRef(STATION_LIST, 'stn-a-kitchen', 'h-B'),
+      stationByRef(STATION_LIST, null, 'h-A'),
+      stationByRef(STATION_LIST, 'barista', 'h-A'),
     ],
-    ['barista', 'kitchen', undefined, undefined],
-    'by id, never by reading a name'
+    ['kitchen', undefined, undefined, undefined],
+    'by its reference in its own branch, never by a name'
   );
 }
 
@@ -625,7 +627,8 @@ const hrmDay = (date: string, status: string, shift: [string, string] | null = n
   overnight: shift ? shift[1] <= shift[0] : false,
 });
 const hrmBody = (extra: object = {}) => ({
-  apiVersion: 1,
+  apiVersion: 2,
+  stations: STATION_LIST,
   employees: [
     {
       employeeId: 'h-e1',
@@ -669,13 +672,13 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
   assert.deepEqual(s.people, [{ employeeId: 'e1', employmentType: null, active: false }]);
 
   const roster = hrmBody();
-  Object.assign(roster.employees[0], { stationId: 'barista' });
-  const stationOn = (stationId?: string | null) => {
+  Object.assign(roster.employees[0], { stationRef: 'stn-a-barista' });
+  const stationOn = (stationRef?: string | null) => {
     const body = structuredClone(roster);
-    if (stationId !== undefined) for (const d of body.employees[0].days) Object.assign(d, { stationId });
+    if (stationRef !== undefined) for (const d of body.employees[0].days) Object.assign(d, { stationRef });
     return toDutySnapshot(body, ids).employeeDays.find((d) => d.status === 'working')!.jobGroup;
   };
-  assert.deepEqual([stationOn(), stationOn('kitchen'), stationOn(null)], ['barista', 'kitchen', undefined], "the day's own station wins, none included");
+  assert.deepEqual([stationOn(), stationOn('stn-a-kitchen'), stationOn(null)], ['barista', 'kitchen', undefined], "the day's own station wins, none included");
 
   const duty = toDutySnapshot(hrmBody(), ids);
   assert.deepEqual(
@@ -719,7 +722,7 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
     results: full.results.map((x) => ({ ...x, ...stamp })),
     branches: [{ id: 'A', name: 'Branch A' }],
     employees: [{ id: 'e1', name: 'Person 1', role: 'staff', status: 'active' }],
-    legacy: new Map([['e1', 40]]),
+    stationRef: (branchId, stationId) => (stationId ? `${branchId}/${stationId}` : null),
   });
   const feed = feedFor(['e1', 'm1', 'm2'], ['A']);
   const some = feedFor(['m1'], ['A']);
@@ -733,7 +736,8 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
   assert.deepEqual([e1.finalScoreBy, e1.qcPartsStatus, e1.hrmWeight, e1.weights], ['HRM', 'not_rated', 40, { personal: 30, station: 30 }]);
   const boss = feed.employees.find((e) => e.employeeId === 'm1')!;
   assert.deepEqual([boss.finalScoreBy, boss.score, boss.hrmWeight, boss.scoreStatus, boss.weights], ['HRM', null, 0, 'parts_only', { branchQuality: 62.5, teamFollowUp: 37.5, correctiveActions: 0 }]);
-  assert.equal(e1.comparison.legacy.score, 40);
+  assert.ok(!('comparison' in e1), 'no score of the old formula in this feed');
+  assert.equal(feed.dutyBasis, 'published_shift');
   assert.equal(e1.quality.branch!.score, full.branch.score);
   const branchRow = feed.branches[0];
   assert.deepEqual(
@@ -772,6 +776,7 @@ async function hrmTests() {
       assert.equal(await fetchHrmDuty(days, { url, key, fetcher: answer(status, { code }) }), 'unavailable');
     }
     assert.equal(await fetchHrmDuty(days, { url, key, fetcher: answer(200, { apiVersion: 9 }) }), 'unavailable');
+    assert.equal(await fetchHrmDuty(days, { url, key, fetcher: answer(200, hrmBody({ apiVersion: 1 })) }), 'unavailable', 'the old contract');
     const down = (async () => Promise.reject(new Error('timeout'))) as unknown as typeof fetch;
     assert.equal(await fetchHrmDuty(days, { url, key, fetcher: down }), 'unavailable');
     const before = calls.length;

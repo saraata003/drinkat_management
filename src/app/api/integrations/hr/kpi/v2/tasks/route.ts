@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { withApiErrors } from '@/lib/api-route-error';
 import { requireHrIntegrationKey } from '@/lib/hr-kpi-integration';
-import { loadLinkedIds } from '@/lib/kpi-v2-hrm-client';
+import { loadLinkedIds, loadStationRefs } from '@/lib/kpi-v2-hrm-client';
 import { isKpiV2Enabled, loadKpiV2Input, parseKpiV2Period } from '@/lib/kpi-v2-data';
 import { KPI_V2_API_VERSION, isBeforeKpiV2Start, KPI_V2_FORMULA_VERSION, taskEvidence } from '@/lib/kpi-v2-engine';
 
@@ -27,7 +27,7 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
   const limit = Math.min(MAX_PAGE, Math.max(1, Number(params.get('limit')) || 500));
   const cursor = params.get('cursor') ?? '';
 
-  const linked = await loadLinkedIds(prisma);
+  const [linked, stationRef] = await Promise.all([loadLinkedIds(prisma), loadStationRefs(prisma)]);
   if (!linked.branches.has(branchId)) return Response.json({ error: 'branchId is not linked to the HRM' }, { status: 404 });
   const person = (id: string | null) => (id && linked.employees.has(id) ? id : null);
 
@@ -44,6 +44,7 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
       nextCursor: rows.length > limit ? page[page.length - 1].taskOccurrenceId : null,
       tasks: page.map((t) => ({
         ...t,
+        stationRef: stationRef(branchId, t.stationId),
         responsibleEmployeeId: person(t.responsibleEmployeeId),
         performedByEmployeeId: person(t.performedByEmployeeId),
       })),

@@ -12,6 +12,8 @@ export type DutyDay = {
   branchId?: string;
   /** barista | kitchen. Missing: works both, or the HRM has not said. */
   jobGroup?: string;
+  /** The HRM's reference for that station in that branch. */
+  stationRef?: string;
   shiftStartAt?: Date;
   shiftEndAt?: Date;
   /** The HRM's own id of this published shift. */
