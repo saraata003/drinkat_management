@@ -17,7 +17,7 @@ import { DEFAULT_MINIMUMS, minimumFor, type EvidenceMinimum, type KpiV2Minimums 
 
 export const KPI_V2_API_VERSION = 2;
 /** Change this whenever a rule, weight or minimum changes: it forces a new revision of every result. */
-export const KPI_V2_FORMULA_VERSION = '2027.6';
+export const KPI_V2_FORMULA_VERSION = '2027.7';
 export const KPI_V2_OFFICIAL_FROM = '2027-01-01';
 /** First two weeks: results are watched and the rules adjusted. Nothing acts on them. */
 export const KPI_V2_CALIBRATION = { from: '2027-01-01', to: '2027-01-14' } as const;
@@ -29,7 +29,7 @@ export const KPI_V2_WEIGHTS = { on_time_execution: 50, approved_quality: 30, iss
 
 /** Full-time staff. Execution counts in `ownTasks` only and quality in `stationQuality` only, so nothing counts twice. */
 export const KPI_V2_EMPLOYEE_WEIGHTS = { ownTasks: 30, stationQuality: 30 } as const;
-/** The rest of an employee's score: individual performance and discipline. The HRM adds it and works out the total. */
+/** The rest of an employee's score: individual performance and discipline, added by the HRM. */
 export const KPI_V2_HRM_WEIGHT = 40;
 /** Branch managers, for the dates they were responsible. Photos they send are not part of it. */
 export const KPI_V2_LEADER_WEIGHTS = { branchQuality: 50, teamFollowUp: 30, correctiveActions: 20 } as const;
@@ -528,18 +528,12 @@ function combineParts(all: { key: KpiPartKey; weight: number; result: KpiV2Evalu
   const reasonCode: KpiReasonCode = list.every((p) => p.result.reasonCode === 'OK')
     ? 'OK'
     : REASON_ORDER.find((code) => list.some((p) => p.result.reasonCode === code)) ?? 'INCOMPLETE';
-  const numbers = list.map((p) => p.result.score ?? p.result.preliminaryScore);
   const weightSum = list.reduce((sum, p) => sum + p.weight, 0);
-  const total = numbers.some((n) => n == null)
-    ? null
-    : round1(list.reduce((sum, p, i) => sum + numbers[i]! * p.weight, 0) / weightSum);
   const weakest = (key: 'qcReviewed' | 'dutyKnown') => {
     const known = list.map((p) => p.result.evidenceCoverage[key]).filter((n): n is number => n != null);
     return known.length ? Math.min(...known) : null;
   };
   return {
-    score: reasonCode === 'OK' ? total : null,
-    preliminaryScore: reasonCode === 'OK' ? null : total,
     reasonCode,
     gaps: [
       ...new Set(
@@ -826,14 +820,12 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
       { key: 'ownTasks', weight: w.ownTasks, result: part('ownTasks', own, [], minimum) },
       { key: 'stationQuality', weight: w.stationQuality, result: station },
     ]);
-    // The final score is the HRM's, so no total is made here. `reasonCode` says whether both parts are ready.
-    const combined = { ...parts, score: null, preliminaryScore: null };
-    if (duty.state !== 'linked' || shifts.some((d) => d.day >= input.periodStart)) return combined;
+    if (duty.state !== 'linked' || shifts.some((d) => d.day >= input.periodStart)) return parts;
     // Nobody published a shift for them, so there is nothing to rate.
     return {
-      ...combined,
+      ...parts,
       reasonCode: 'INCOMPLETE' as const,
-      gaps: [...new Set<KpiGap>(['NO_PUBLISHED_SHIFT', ...combined.gaps])],
+      gaps: [...new Set<KpiGap>(['NO_PUBLISHED_SHIFT', ...parts.gaps])],
     };
   };
 
@@ -868,7 +860,9 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
 
   const personScore = (id: string, scope: KpiScope, own: KpiOccurrence[]) => {
     const state = input.kpi.get(id) ?? 'unknown';
-    if (state === 'on') return { rated: true, ...(scope === 'leader' ? leaderParts(id, own) : employeeParts(id, own)) };
+    // Every person's final score is the HRM's: only parts here. `reasonCode` says whether they are ready.
+    if (state === 'on')
+      return { ...(scope === 'leader' ? leaderParts(id, own) : employeeParts(id, own)), rated: true, score: null, preliminaryScore: null };
     const none = { parts: null, score: null, preliminaryScore: null };
     if (state === 'off') return { ...none, rated: false, reasonCode: 'NO_TASKS' as const, gaps: [] };
     if (duty.state === 'unavailable') return { ...none, rated: true, reasonCode: 'SOURCE_UNAVAILABLE' as const };

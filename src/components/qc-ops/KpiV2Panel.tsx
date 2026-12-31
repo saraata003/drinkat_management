@@ -44,7 +44,8 @@ const AR = {
   },
   partsReady: 'أجزاء QC مكتملة',
   finalInHr: 'علامة الموظف النهائية تُحسب في نظام الـHR. نظام QC يعطي هذين الجزأين (60%)، والـHR يضيف الأداء الفردي والانضباط (40%).',
-  short: { ownTasks: 'المهام', stationQuality: 'المحطة' },
+  managerFinalInHr: 'علامة المدير النهائية تُحسب في نظام الـHR من هذه الأجزاء الثلاثة.',
+  short: { ownTasks: 'المهام', stationQuality: 'المحطة', branchQuality: 'الفرع', teamFollowUp: 'الفريق', correctiveActions: 'المخالفات' },
   notRated: 'لا يخضع للتقييم، وعمله محسوب على الفرع',
   gapsTitle: 'سبب عدم اكتمال النتيجة',
   gaps: {
@@ -178,7 +179,8 @@ const EN: typeof AR = {
   },
   partsReady: 'QC parts ready',
   finalInHr: 'The final employee score is calculated in the HR system. QC gives these two parts (60%), and HR adds individual performance and discipline (40%).',
-  short: { ownTasks: 'Tasks', stationQuality: 'Station' },
+  managerFinalInHr: 'The final manager score is calculated in the HR system from these three parts.',
+  short: { ownTasks: 'Tasks', stationQuality: 'Station', branchQuality: 'Branch', teamFollowUp: 'Team', correctiveActions: 'Violations' },
   notRated: 'Not rated, work counts on the branch',
   gapsTitle: 'Why the result is not complete',
   gaps: {
@@ -538,7 +540,7 @@ function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string;
   const [tasks, setTasks] = useState(false);
   const isPerson = person(row);
   const shown = row.score ?? row.preliminaryScore;
-  const inHr = row.scope === 'employee' && row.rated;
+  const inHr = isPerson && row.rated;
   const reason = inHr && row.reasonCode === 'OK' ? t.partsReady : row.rated ? t.reasons[row.reasonCode as KpiReasonCode] : t.notRated;
   const gaps = row.rated && row.score == null ? (row.gaps ?? []) : [];
   const alerts = row.criticalAlerts;
@@ -557,17 +559,14 @@ function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string;
         </span>
         {inHr && row.parts ? (
           <span className="flex shrink-0 gap-4 text-center">
-            {(['ownTasks', 'stationQuality'] as const).map((key) => {
-              const p = row.parts!.find((x) => x.key === key);
-              return (
-                <span key={key}>
-                  <span className={`block text-lg font-bold tabular-nums ${p?.score == null ? 'text-app-muted' : 'text-app-primary'}`}>
-                    {(p?.score ?? p?.preliminaryScore)?.toFixed(0) ?? '—'}
-                  </span>
-                  <span className="block text-xs text-app-muted">{t.short[key]}</span>
+            {row.parts.map((p) => (
+              <span key={p.key}>
+                <span className={`block text-lg font-bold tabular-nums ${p.score == null ? 'text-app-muted' : 'text-app-primary'}`}>
+                  {(p.counted ? p.score ?? p.preliminaryScore : null)?.toFixed(0) ?? '—'}
                 </span>
-              );
-            })}
+                <span className="block text-xs text-app-muted">{t.short[p.key]}</span>
+              </span>
+            ))}
           </span>
         ) : (
           <span
@@ -593,7 +592,7 @@ function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string;
       ) : null}
       {open ? (
         <div className="space-y-4 px-4 pb-4 text-sm">
-          {inHr ? <p className="text-app-muted">{t.finalInHr}</p> : null}
+          {inHr ? <p className="text-app-muted">{row.scope === 'leader' ? t.managerFinalInHr : t.finalInHr}</p> : null}
           {gaps.length ? (
             <div className="rounded-xl bg-gray-50 p-3 dark:bg-ios-dark-fill">
               <p className="font-semibold text-app-primary">{t.gapsTitle}</p>

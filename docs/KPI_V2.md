@@ -1,6 +1,6 @@
 # KPI v2
 
-Operational performance for the company, branches, shifts, stations and people. Formula version `2027.6`, from the owner's specification of 30/12/2026 and decisions of 31/12/2026. Staging runs it since that day, with invented people only. Production does not: v2 stays off there until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
+Operational performance for the company, branches, shifts, stations and people. Formula version `2027.7`, from the owner's specification of 30/12/2026 and decisions of 31/12/2026. Staging runs it since that day, with invented people only. Production does not: v2 stays off there until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
 
 Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads the HRM), `kpi-v2-duty.ts` (duty data the rules use), `kpi-v2-data.ts` (loading and storage), `kpi-v2-hrm-feed.ts` (response for the HRM). Tests: `npm run verify:kpi-v2`, and `scripts/kpi-v2-scenarios.ts` against a real database (local copy or staging), and `scripts/kpi-v2-scale.ts` for 500 employees.
 
@@ -28,7 +28,7 @@ Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads th
 - **One mistake, one effect:** a rejected photo sent on time counts as on time and lowers quality only. A problem reported again while the first report is open is one violation.
 - **Waiting for QC** is neither approved nor rejected, and never lowers a score. It only holds a final number while too few checks are reviewed.
 - **A violation** reaches a person only through their station, during their published shift, or when their responsibility was approved in the issue (`employee_error`); then it is theirs alone. Its station id is fixed when it is raised, from the station chosen for the question (KPI page, `KpiV2QuestionStation`), never from wording. Without one it stays with the branch.
-- **An employee's final score is the HRM's** (owner's decision, 31/12/2026, staging). QC supplies `ownTasks` and `stationQuality`; the HRM adds individual performance and discipline and works out the total. QC stores and shows no total for employees. HR notes written in this app are not read. Who makes a manager's final score is not decided.
+- **Every final score is the HRM's** (owner's decision, 31/12/2026), for employees and managers. QC supplies parts and stores and shows no total for a person. Staff: `ownTasks` and `stationQuality`, and the HRM adds individual performance and discipline. Managers: all three parts, and the HRM only adds them up. HR notes written in this app are not read.
 - **A violation inside its time limit** is not judged: it is neither a failure nor a success until it is fixed or the limit passes. It counts as fixed when the branch reports it fixed, however long QC takes to verify. A reopened one is open again.
 - **Not applicable is not missing.** Each component has a `state`: `counted`, `too_few`, `awaiting` (QC review, a window or a time limit still open), `missing` (the HRM has not sent duty data) or `not_applicable` (nothing to measure). Only what should have been there lowers `evidenceCoverage`.
 - **On time and evidence quality are separate.** On time compares when it was sent with when it was due. Quality is QC's decision. Neither depends on when QC reviewed it.
@@ -58,7 +58,7 @@ The company, each branch, shift and station use this table on their own tasks. E
 | | `teamFollowUp` | 30 | tasks with a named owner 50, tasks done on time 50 | 10 tasks |
 | | `correctiveActions` | 20 | violations resolved in time | 3; below that the weight is shared, so no violations is not a shortfall |
 
-A part below its minimum has no score. For a manager that leaves the whole score empty, never zero, and `gaps` names why: `PERIOD_RUNNING`, `NO_PUBLISHED_SHIFT`, `DUTY_UNKNOWN`, `FEW_TASKS`, `FEW_REVIEWED`, `AWAITING_REVIEW`, `STATION_UNKNOWN`, `NO_TASKS_ASSIGNED`, `NO_STATION_TASKS`, `NO_RESPONSIBILITY_PERIOD`, `KPI_UNDECIDED`, `SOURCE_UNAVAILABLE`, `HRM_NOT_LINKED`. The page shows these as Insufficient Data. Photos a manager sends are not part of their score.
+A part below its minimum has no score, never zero, and the HRM should make no final score without it. `gaps` names why: `PERIOD_RUNNING`, `NO_PUBLISHED_SHIFT`, `DUTY_UNKNOWN`, `FEW_TASKS`, `FEW_REVIEWED`, `AWAITING_REVIEW`, `STATION_UNKNOWN`, `NO_TASKS_ASSIGNED`, `NO_STATION_TASKS`, `NO_RESPONSIBILITY_PERIOD`, `KPI_UNDECIDED`, `SOURCE_UNAVAILABLE`, `HRM_NOT_LINKED`. The page shows these as Insufficient Data. Photos a manager sends are not part of their score.
 
 The part weights are the owner's. The splits inside `stationQuality` and `teamFollowUp`, the minimums and the task difficulty are a proposal. How the HRM splits its 40 is open on that side.
 
@@ -82,19 +82,18 @@ Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in 
 | `employeeId`, `name`, `role`, `employeeStatus`, `branch` | ids are this system's own |
 | `resultId`, `revision` | `scope:employeeId:period`, stable; goes up when the result changes |
 | `track` | `official` |
-| `finalScoreBy` | `HRM` for employees: `score` is always `null` and the parts in `quality` go into the HRM's formula. `null` for managers: not decided |
-| `score` | managers: result of the parts, or `null`. Employees: always `null` |
+| `finalScoreBy` | always `HRM`: the parts in `quality` go into the HRM's formula |
+| `score` | always `null` |
 | `qcPartsStatus` | are the parts QC supplies ready: `published` all final, `provisional` some number so far, `not_rated` nothing |
-| `scoreStatus` | rated employees: always `parts_only`. Others: `published` final, `provisional` only `preliminaryScore`, `not_rated` neither |
-| `preliminaryScore` | number so far; keep it out of averages |
+| `scoreStatus` | `parts_only`, or `not_rated` when KPI is off for the person |
+| `preliminaryScore` | always `null` |
 | `evidenceCoverage` | 0-100, the weakest of: formula with enough evidence, checks QC reviewed, duty days known |
 | `reasonCode` | see below |
 | `rated` | `false` when KPI is off for the person: `score` is `null` and `reasonCode` is `NO_TASKS` |
-| `weights` | percent of the final score of each QC part, by its name in `quality`, or `null` |
-| `hrmWeight` | `40` for rated employees: the percent the HRM adds. `null` for managers |
+| `weights` | percent of the final score each QC part has this month, by its name in `quality`, or `null`. With `hrmWeight` they add up to 100. A manager with too few violations to judge has `correctiveActions` 0 and the others 62.5 and 37.5: skip a part whose weight is 0 |
+| `hrmWeight` | the percent the HRM adds: `40` for rated employees, `0` for managers |
 | `quality.personal`, `quality.station` | the two parts QC supplies for an employee |
-| `quality.branchQuality`, `quality.teamFollowUp`, `quality.correctiveActions` | the three parts of a leader's score |
-| `quality.leader` | the leader's whole score |
+| `quality.branchQuality`, `quality.teamFollowUp`, `quality.correctiveActions` | the three parts QC supplies for a manager |
 | `insufficientData` | the reasons behind a missing number, see `gaps` above |
 | `quality.branch` | the whole branch month, for context. Not used in the person's score |
 | `comparison` | v1 score (`legacy`) next to v2 (`current`) |

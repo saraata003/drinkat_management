@@ -477,12 +477,11 @@ async function main() {
       assert.deepEqual(r.get('manager').parts!.map((p) => [p.key, p.weight]), [['branchQuality', 50], ['teamFollowUp', 30], ['correctiveActions', 20]]);
       assert.equal(sent.filter((s) => s.by === 'manager').length, 0);
       assert.ok(r.part('manager', 'branchQuality').score! > 90);
-      assert.ok(r.get('manager').score != null);
+      assert.deepEqual([r.get('manager').score, r.get('manager').preliminaryScore, r.get('manager').reasonCode], [null, null, 'OK']);
     });
     check('بدون مخالفات ليس نقصًا: وزنها موزّع على الباقي', () => {
       const m = r.get('manager-2');
-      const [quality, team, actions] = m.parts!;
-      assert.deepEqual([actions.counted, m.score], [false, Math.round((quality.score! * 50 + team.score! * 30) / 8) / 10]);
+      assert.deepEqual([m.parts![2].counted, m.reasonCode, m.gaps], [false, 'OK', []]);
     });
     check('بارت تايم ساهم: عمله مسجّل ومحسوب على الفرع، بدون تقييم شخصي', () => {
       assert.deepEqual([r.get('sub').rated, r.get('sub').score], [false, null]);

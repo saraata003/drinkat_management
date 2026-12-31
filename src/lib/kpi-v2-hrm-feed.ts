@@ -64,7 +64,7 @@ const PART_NAMES: Record<KpiPartKey, string> = {
   correctiveActions: 'correctiveActions',
 };
 
-/** Whether what QC supplies is final. An employee's own `score` is always null: the HRM makes it. */
+/** Whether what QC supplies is final. A person's own `score` is always null: the HRM makes it. */
 const readiness = (r: StoredKpiV2) =>
   !r.rated || !r.parts
     ? 'not_rated'
@@ -73,6 +73,16 @@ const readiness = (r: StoredKpiV2) =>
       : r.parts.some((p) => p.score != null || p.preliminaryScore != null)
         ? 'provisional'
         : 'not_rated';
+
+/**
+ * Percent of the final score each part has this month. A manager with too few violations to judge has 0 there and
+ * the other two share it, so the HRM only multiplies and adds.
+ */
+function weightsOf(parts: NonNullable<StoredKpiV2['parts']>) {
+  const all = parts.reduce((sum, p) => sum + p.weight, 0);
+  const counted = parts.reduce((sum, p) => sum + (p.counted ? p.weight : 0), 0);
+  return Object.fromEntries(parts.map((p) => [PART_NAMES[p.key], p.counted ? (p.weight * all) / counted : 0]));
+}
 
 const partOf = (r: StoredKpiV2, key: KpiPartKey) => r.parts?.find((p) => p.key === key);
 const partQuality = (r: StoredKpiV2, key: KpiPartKey) => {
@@ -133,10 +143,10 @@ export function buildHrKpiV2Feed(input: {
           resultId: r.resultId,
           revision: r.revision,
           track: r.track,
-          /** HRM: QC sends parts only and `score` is null. null: not decided for managers yet. */
-          finalScoreBy: r.scope === 'employee' ? ('HRM' as const) : null,
+          /** QC sends parts only, for staff and managers. `score` is always null. */
+          finalScoreBy: 'HRM' as const,
           score: r.score,
-          scoreStatus: r.scope === 'employee' ? (r.rated ? 'parts_only' : 'not_rated') : scoreStatusOf(r),
+          scoreStatus: r.rated ? 'parts_only' : 'not_rated',
           qcPartsStatus: readiness(r),
           preliminaryScore: r.preliminaryScore,
           evidenceCoverage: coveragePercent(r.evidenceCoverage),
@@ -146,14 +156,13 @@ export function buildHrKpiV2Feed(input: {
           dataThrough: r.dataThrough,
           components: r.components,
           rated: r.rated,
-          weights: r.parts ? Object.fromEntries(r.parts.map((p) => [PART_NAMES[p.key], p.weight])) : null,
+          weights: r.parts ? weightsOf(r.parts) : null,
           /** Percent of the final score that the HRM adds itself. */
-          hrmWeight: r.scope === 'employee' && r.rated ? KPI_V2_HRM_WEIGHT : null,
+          hrmWeight: !r.rated ? null : r.scope === 'employee' ? KPI_V2_HRM_WEIGHT : 0,
           quality: {
             personal: r.scope === 'employee' ? quality(partOf(r, 'ownTasks') ?? r) : null,
             station: partQuality(r, 'stationQuality'),
             branch: branch ? quality(branch) : null,
-            leader: r.scope === 'leader' ? quality(r) : null,
             branchQuality: partQuality(r, 'branchQuality'),
             teamFollowUp: partQuality(r, 'teamFollowUp'),
             correctiveActions: partQuality(r, 'correctiveActions'),

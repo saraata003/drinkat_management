@@ -4,8 +4,8 @@ import { authOptions } from '@/lib/auth';
 import { normalizeUserRole } from '@/lib/formVisibility';
 import { prisma } from '@/lib/prisma';
 import { isQcReviewerUser } from '@/lib/qc-reviewer';
-import { computeAndStoreEmployeeKpi, monthPeriodKey, resolveKpiPeriod } from '@/lib/kpi-compute';
-import { isKpiV2Enabled, readKpiV2Results } from '@/lib/kpi-v2-data';
+import { computeAndStoreEmployeeKpi, resolveKpiPeriod } from '@/lib/kpi-compute';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-data';
 import { DashboardHomeContent } from '@/components/dashboard/DashboardHomeContent';
 import { staffLandsOnPhotoChecks } from '@/lib/dashboard-nav-config';
 
@@ -51,10 +51,8 @@ export default async function DashboardHome() {
       if (row?.employee?.id) {
         try {
           if (isKpiV2Enabled()) {
-            const [own] = await readKpiV2Results(prisma, { period: monthPeriodKey(), subjectId: row.employee.id });
-            kpiScore = own?.score ?? own?.preliminaryScore ?? null;
-            // An employee's final score is in the HR system
-            showKpi = own?.scope !== 'employee';
+            // Final scores are in the HR system
+            showKpi = false;
           } else {
             const { periodKey } = resolveKpiPeriod('day');
             const explanation = await computeAndStoreEmployeeKpi(prisma, row.employee.id, periodKey);

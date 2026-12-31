@@ -519,9 +519,9 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
     ['teamFollowUp', 30, 62.5, true],
     ['correctiveActions', 20, null, false],
   ]);
-  assert.equal(m1.score, 85.9, '(100*50 + 62.5*30) / 80: no violations is not a shortfall');
+  assert.deepEqual([m1.score, m1.preliminaryScore, m1.reasonCode], [null, null, 'OK'], 'the HRM makes the total; no violations is not a shortfall');
   const byManager = run({ ...base, occurrences: [...shared.map((o) => (o.submittedAt ? { ...o, performedByEmployeeId: 'm1' } : o)), ...team] });
-  assert.equal(byManager.get('m1').score, m1.score, 'photos the manager sends change nothing');
+  assert.deepEqual(byManager.get('m1').parts, m1.parts, 'photos the manager sends change nothing');
   const late = [1, 2, 3].map((n) => issue(n, { resolvedAt: null }));
   assert.deepEqual(run({ ...base, issues: late }).get('m1').parts!.map((p) => p.score), [100, 62.5, 0], 'open violations lower their own part only');
   const nobody = run({ ...base, duty: linked() }).get('m1');
@@ -717,7 +717,7 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
   assert.deepEqual([e1.score, e1.scoreStatus, e1.reasonCode], [null, 'parts_only', 'INCOMPLETE']);
   assert.deepEqual([e1.finalScoreBy, e1.qcPartsStatus, e1.hrmWeight, e1.weights], ['HRM', 'not_rated', 40, { personal: 30, station: 30 }]);
   const boss = feed.employees.find((e) => e.employeeId === 'm1')!;
-  assert.deepEqual([boss.finalScoreBy, boss.hrmWeight, boss.scoreStatus], [null, null, 'published']);
+  assert.deepEqual([boss.finalScoreBy, boss.score, boss.hrmWeight, boss.scoreStatus, boss.weights], ['HRM', null, 0, 'parts_only', { branchQuality: 62.5, teamFollowUp: 37.5, correctiveActions: 0 }]);
   assert.equal(e1.comparison.legacy.score, 40);
   assert.equal(e1.quality.branch!.score, full.branch.score);
   const branchRow = feed.branches[0];
