@@ -804,6 +804,25 @@ model KpiV2TaskTransfer {
   @@index([branchId, day])
 }
 
+/// The station an inspection question is about. No row: the whole branch.
+model KpiV2QuestionStation {
+  templateId  String
+  questionKey String
+  /// barista | kitchen
+  stationId   String
+  updatedById String
+  updatedAt   DateTime @updatedAt
+
+  @@id([templateId, questionKey])
+}
+
+/// The station of one violation, fixed when it is raised. No row: it stays with the branch.
+model KpiV2IssueStation {
+  issueId   String   @id
+  stationId String
+  createdAt DateTime @default(now())
+}
+
 /// Unlimited HR 0–10 notes. Average in a period feeds the `hr_notes` KPI component.
 model HrNote {
   id         String   @id @default(cuid())

@@ -31,7 +31,7 @@ export type ResponsibilityPeriod = {
 };
 
 /** What the HRM says about a person. null: it has not said, which is never read as part time. */
-export type DutyPerson = { employeeId: string; employmentType: 'full_time' | 'part_time' | null; active: boolean | null };
+export type DutyPerson = { employeeId: string; employmentType: 'full_time' | 'part_time' | null; active: boolean | null; jobTitle?: string | null };
 
 export type DutySnapshot = {
   /** not_linked: no HRM yet. unavailable: linked, but it did not answer. */
@@ -46,6 +46,7 @@ export function emptyDuty(state: DutySnapshot['state']): DutySnapshot {
   return { state, people: [], employeeDays: [], branchDays: [], responsibilityPeriods: [] };
 }
 
+/** Station ids. Fixed for good: names may change, these never do. */
 export const STATIONS = ['barista', 'kitchen'] as const;
 export type StationKey = (typeof STATIONS)[number];
 export type ShiftName = 'morning' | 'evening';

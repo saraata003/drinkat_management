@@ -56,6 +56,7 @@ type Person = {
   source: 'manual' | 'hrm';
   photoTasks: boolean;
   leader: boolean;
+  jobTitle: string | null;
   station: 'barista' | 'kitchen' | null;
   effectiveStation: 'barista' | 'kitchen' | null;
   testAccount: boolean;
@@ -189,7 +190,7 @@ export function EmployeeSettings() {
               >
                 <span className="min-w-0">
                   <span className="block truncate font-semibold text-app-primary">{p.name}</span>
-                  <span className="block text-xs text-app-muted">{p.branchName}</span>
+                  <span className="block text-xs text-app-muted">{p.jobTitle ? `${p.branchName} · ${p.jobTitle}` : p.branchName}</span>
                   <span className="block text-xs text-app-muted">{summary.join(' · ')}</span>
                 </span>
                 <svg

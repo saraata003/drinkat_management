@@ -7,27 +7,25 @@ import {
   MIN_SHIFT_OVERLAP_MS,
   shiftOf,
   shiftOverlapMs,
+  STATIONS,
   type DutyDay,
   type DutySnapshot,
   type ResponsibilityPeriod,
   type ShiftName,
 } from '@/lib/kpi-v2-duty';
+import { DEFAULT_MINIMUMS, minimumFor, type EvidenceMinimum, type KpiV2Minimums } from '@/lib/kpi-v2-minimums';
 
 export const KPI_V2_API_VERSION = 2;
 /** Change this whenever a rule, weight or minimum changes: it forces a new revision of every result. */
-export const KPI_V2_FORMULA_VERSION = '2027.5';
+export const KPI_V2_FORMULA_VERSION = '2027.6';
 export const KPI_V2_OFFICIAL_FROM = '2027-01-01';
+/** First two weeks: results are watched and the rules adjusted. Nothing acts on them. */
+export const KPI_V2_CALIBRATION = { from: '2027-01-01', to: '2027-01-14' } as const;
 /** Nothing before this month is calculated or stored. */
 export const isBeforeKpiV2Start = (period: string) => period < KPI_V2_OFFICIAL_FROM.slice(0, 7);
 
 /** Company, branch, shift and station: the same formula on the tasks of each. */
 export const KPI_V2_WEIGHTS = { on_time_execution: 50, approved_quality: 30, issue_resolution: 20 } as const;
-export const KPI_V2_MINIMUMS = {
-  on_time_execution: 10,
-  approved_quality: 10,
-  issue_resolution: 3,
-  distribution: 10,
-} as const;
 
 /** Full-time staff. Execution counts in `ownTasks` only and quality in `stationQuality` only, so nothing counts twice. */
 export const KPI_V2_EMPLOYEE_WEIGHTS = { ownTasks: 30, stationQuality: 30 } as const;
@@ -53,7 +51,7 @@ export type KpiSwitch = 'on' | 'off' | 'unknown';
 export type TaskScope = 'branch' | 'employee' | 'leader';
 /** Whose result it is. */
 export type KpiScope = 'company' | 'shift' | 'station' | TaskScope;
-export type KpiV2ComponentKey = keyof typeof KPI_V2_MINIMUMS;
+export type KpiV2ComponentKey = keyof typeof KPI_V2_WEIGHTS | 'distribution';
 
 /** Why a number is missing or not final. Shown to people as Insufficient Data with these reasons. */
 export type KpiGap =
@@ -64,6 +62,8 @@ export type KpiGap =
   | 'FEW_REVIEWED'
   | 'AWAITING_REVIEW'
   | 'STATION_UNKNOWN'
+  | 'NO_TASKS_ASSIGNED'
+  | 'NO_STATION_TASKS'
   | 'NO_RESPONSIBILITY_PERIOD'
   | 'KPI_UNDECIDED'
   | 'SOURCE_UNAVAILABLE'
@@ -132,6 +132,8 @@ export type KpiOccurrence = {
   review: 'approved' | 'rejected' | 'pending' | null;
   /** 0-100, only for a reviewed check. */
   quality: number | null;
+  /** The submission that proves it, photo or form. */
+  evidenceId?: string | null;
 };
 
 /**
@@ -244,8 +246,11 @@ export type KpiV2Issue = {
   questionLabel: string;
   severity: string;
   createdAt: Date;
+  /** When the branch reported it fixed. How long QC took to verify is not held against anybody. */
   resolvedAt: Date | null;
-  /** barista | kitchen. null: not known, so it stays with the branch. */
+  /** QC confirmed the fix. */
+  verified?: boolean;
+  /** Station id. null: not known, so it stays with the branch. */
   station?: string | null;
   /** The assignee's responsibility was approved in the issue. Without it nobody is blamed personally. */
   proven?: boolean;
@@ -269,6 +274,22 @@ export function mergeRepeatedReports(issues: KpiV2Issue[]): KpiV2Issue[] {
 
 type SlaRule = { severity: string; slaHours: number; active: boolean };
 
+/** Where one violation stands against its time limit. `within_deadline` is still open and not judged yet. */
+export type ViolationState = 'fixed_in_time' | 'fixed_late' | 'overdue' | 'within_deadline';
+const VIOLATION_COUNTS = { fixed_in_time: 0, fixed_late: 0, overdue: 0, within_deadline: 0 };
+
+function judgeViolation(i: KpiV2Issue, asOf: Date, rules: SlaRule[]): { state: ViolationState; deadline: Date } {
+  const deadline = new Date(i.createdAt.getTime() + slaMsForSeverity(i.severity, rules));
+  if (i.resolvedAt && i.resolvedAt <= asOf) return { deadline, state: i.resolvedAt <= deadline ? 'fixed_in_time' : 'fixed_late' };
+  return { deadline, state: asOf > deadline ? 'overdue' : 'within_deadline' };
+}
+
+/**
+ * not_applicable: there was nothing to measure, so nothing is missing. awaiting: it is on its way (QC review,
+ * a window or a time limit still open). missing: the HRM has not sent what is needed. too_few: below the minimum.
+ */
+export type ComponentState = 'counted' | 'too_few' | 'awaiting' | 'missing' | 'not_applicable';
+
 export type KpiV2Component = {
   key: KpiV2ComponentKey;
   weight: number;
@@ -277,6 +298,7 @@ export type KpiV2Component = {
   minimumEvidence: number;
   /** false: below the minimum, so it is left out and its weight is shared by the others. */
   counted: boolean;
+  state: ComponentState;
 };
 
 export type KpiV2Counts = {
@@ -290,7 +312,12 @@ export type KpiV2Counts = {
   rejected: number;
   pendingQc: number;
   notDueYet: number;
+  /** notApplicable + dutyUnknown. */
   excluded: number;
+  /** Leave, holiday, day off, outside the shift, branch closed: nothing was asked. */
+  notApplicable: number;
+  /** The HRM has not said whether anybody was on duty. */
+  dutyUnknown: number;
 };
 
 export type KpiV2Evaluation = {
@@ -300,14 +327,17 @@ export type KpiV2Evaluation = {
   components: KpiV2Component[];
   counts: KpiV2Counts;
   gaps: KpiGap[];
+  /** 0-100, from the evidence QC reviewed. Never mixed with being on time. */
+  evidenceQuality: number | null;
+  violations: Record<ViolationState, number>;
   /** All 0-1, or null when there is nothing to measure. */
-  evidenceCoverage: { formulaWeight: number; qcReviewed: number | null; dutyKnown: number | null };
+  evidenceCoverage: { formulaWeight: number | null; qcReviewed: number | null; dutyKnown: number | null };
 };
 
 const round1 = (n: number) => Math.round(n * 10) / 10;
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
-type EvalContext = { duty: DutyIndex; asOf: Date; periodEnded: boolean; rules: SlaRule[] };
+type EvalContext = { duty: DutyIndex; asOf: Date; periodEnded: boolean; rules: SlaRule[]; minimums: KpiV2Minimums };
 type Weights = Partial<Record<KpiV2ComponentKey, number>>;
 
 const FEW: Record<KpiV2ComponentKey, KpiGap> = {
@@ -326,7 +356,8 @@ function evaluate(
   occurrences: KpiOccurrence[],
   issues: KpiV2Issue[],
   ctx: EvalContext,
-  weights: Weights = KPI_V2_WEIGHTS
+  weights: Weights = KPI_V2_WEIGHTS,
+  minimum: EvidenceMinimum = minimumFor(ctx.minimums, 'area')
 ): KpiV2Evaluation {
   const counts: KpiV2Counts = {
     required: 0,
@@ -340,8 +371,9 @@ function evaluate(
     pendingQc: 0,
     notDueYet: 0,
     excluded: 0,
+    notApplicable: 0,
+    dutyUnknown: 0,
   };
-  let dutyUnknown = 0;
   let qualitySum = 0;
   let qualityCount = 0;
   let shareable = 0;
@@ -354,7 +386,8 @@ function evaluate(
     }
     if (exclusion) {
       counts.excluded += 1;
-      if (exclusion === 'DUTY_UNKNOWN') dutyUnknown += 1;
+      if (exclusion === 'DUTY_UNKNOWN') counts.dutyUnknown += 1;
+      else counts.notApplicable += 1;
       continue;
     }
     counts.required += 1;
@@ -381,19 +414,31 @@ function evaluate(
   counts.reviewed = counts.approved + counts.rejected;
 
   // Open and still inside its time limit: too early to judge either way.
-  const judged = issues
-    .map((i) => {
-      const deadline = i.createdAt.getTime() + slaMsForSeverity(i.severity, ctx.rules);
-      if (i.resolvedAt && i.resolvedAt <= ctx.asOf) return i.resolvedAt.getTime() <= deadline;
-      return ctx.asOf.getTime() > deadline ? false : null;
-    })
-    .filter((v): v is boolean => v !== null);
+  const violations = { ...VIOLATION_COUNTS };
+  for (const i of issues) violations[judgeViolation(i, ctx.asOf, ctx.rules).state] += 1;
 
   const evidence: Record<KpiV2ComponentKey, { sum: number; n: number }> = {
     on_time_execution: { sum: counts.completedOnTime, n: counts.required },
     approved_quality: { sum: qualitySum / 100, n: qualityCount },
-    issue_resolution: { sum: judged.filter(Boolean).length, n: judged.length },
+    issue_resolution: {
+      sum: violations.fixed_in_time,
+      n: violations.fixed_in_time + violations.fixed_late + violations.overdue,
+    },
     distribution: { sum: shared, n: shareable },
+  };
+  const minimumEvidence: Record<KpiV2ComponentKey, number> = {
+    on_time_execution: minimum.tasks,
+    approved_quality: minimum.reviews,
+    issue_resolution: minimum.violations,
+    distribution: minimum.tasks,
+  };
+  const stateOf = (key: KpiV2ComponentKey, n: number): ComponentState => {
+    if (n >= minimumEvidence[key]) return 'counted';
+    if (key === 'issue_resolution') return violations.within_deadline ? 'awaiting' : n ? 'too_few' : 'not_applicable';
+    if (key === 'approved_quality' && counts.pendingQc) return 'awaiting';
+    if (counts.dutyUnknown) return 'missing';
+    if (counts.notDueYet) return 'awaiting';
+    return n ? 'too_few' : 'not_applicable';
   };
   const raw = (Object.entries(weights) as [KpiV2ComponentKey, number][]).map(([key, weight]) => {
     const { sum, n } = evidence[key];
@@ -402,8 +447,9 @@ function evaluate(
       weight,
       score: n ? round1((sum / n) * 100) : null,
       evidenceCount: n,
-      minimumEvidence: KPI_V2_MINIMUMS[key],
-      counted: n >= KPI_V2_MINIMUMS[key],
+      minimumEvidence: minimumEvidence[key],
+      counted: n >= minimumEvidence[key],
+      state: stateOf(key, n),
     };
     return { sum, c: component };
   });
@@ -424,22 +470,27 @@ function evaluate(
   if (ctx.duty.state === 'unavailable') gaps.push('SOURCE_UNAVAILABLE');
   if (ctx.duty.state === 'not_linked') gaps.push('HRM_NOT_LINKED');
   if (!ctx.periodEnded || counts.notDueYet) gaps.push('PERIOD_RUNNING');
-  if (dutyUnknown) gaps.push('DUTY_UNKNOWN');
+  if (counts.dutyUnknown) gaps.push('DUTY_UNKNOWN');
   // Late QC review never lowers a score. It only holds the final number while too few checks are reviewed.
-  if (!anchor.counted) {
+  const nothing =
+    raw.every((p) => p.c.evidenceCount === 0) &&
+    !counts.required && !counts.notDueYet && !counts.dutyUnknown && !violations.within_deadline;
+  if (!anchor.counted && !nothing) {
     gaps.push(anchor.key === 'approved_quality' && counts.pendingQc ? 'AWAITING_REVIEW' : FEW[anchor.key]);
   }
 
-  const nothing = raw.every((p) => p.c.evidenceCount === 0);
   let reasonCode: KpiReasonCode = 'OK';
   if (gaps.includes('SOURCE_UNAVAILABLE')) reasonCode = 'SOURCE_UNAVAILABLE';
-  else if (nothing && !counts.notDueYet && !dutyUnknown && !counts.pendingQc) reasonCode = 'NO_TASKS';
+  else if (nothing) reasonCode = 'NO_TASKS';
   else if (gaps.includes('HRM_NOT_LINKED')) reasonCode = 'HRM_NOT_LINKED';
   else if (gaps.length) reasonCode = gaps.every((g) => g === 'AWAITING_REVIEW') ? 'AWAITING_REVIEW' : 'INCOMPLETE';
 
-  const known = counts.required + counts.excluded - dutyUnknown;
+  const known = counts.required + counts.notApplicable;
   const due = counts.required + counts.excluded;
-  const allWeight = raw.reduce((s, p) => s + p.c.weight, 0);
+  // What there was nothing of is not missing, and few violations is good news, not thin evidence.
+  const expected = raw
+    .filter((p) => p.c.counted || (p.c.key !== 'issue_resolution' && p.c.state !== 'not_applicable'))
+    .reduce((s, p) => s + p.c.weight, 0);
   return {
     score: reasonCode === 'OK' ? total : null,
     preliminaryScore: reasonCode === 'OK' ? null : total,
@@ -447,8 +498,10 @@ function evaluate(
     gaps,
     components: raw.map((p) => p.c),
     counts,
+    evidenceQuality: qualityCount ? round1(qualitySum / qualityCount) : null,
+    violations,
     evidenceCoverage: {
-      formulaWeight: round3(counted.reduce((s, p) => s + p.c.weight, 0) / allWeight),
+      formulaWeight: expected ? round3(counted.reduce((s, p) => s + p.c.weight, 0) / expected) : null,
       qcReviewed: counts.completed ? round3(counts.reviewed / counts.completed) : null,
       dutyKnown: ctx.duty.state !== 'linked' ? 0 : due ? round3(known / due) : null,
     },
@@ -461,6 +514,9 @@ export type KpiPart = KpiV2Evaluation & {
   /** false: too few violations to judge, so the weight is shared by the other parts. */
   counted: boolean;
 };
+
+/** A person has to have work to be rated on. Which kind was not there. */
+const NOTHING: Partial<Record<KpiPartKey, KpiGap>> = { ownTasks: 'NO_TASKS_ASSIGNED', stationQuality: 'NO_STATION_TASKS' };
 
 const REASON_ORDER: KpiReasonCode[] = ['SOURCE_UNAVAILABLE', 'HRM_NOT_LINKED', 'INCOMPLETE', 'AWAITING_REVIEW'];
 
@@ -485,10 +541,15 @@ function combineParts(all: { key: KpiPartKey; weight: number; result: KpiV2Evalu
     score: reasonCode === 'OK' ? total : null,
     preliminaryScore: reasonCode === 'OK' ? null : total,
     reasonCode,
-    gaps: [...new Set(list.flatMap((p) => p.result.gaps))],
+    gaps: [
+      ...new Set(
+        list.flatMap((p) => (p.result.reasonCode === 'NO_TASKS' ? [...p.result.gaps, NOTHING[p.key] ?? 'FEW_TASKS'] : p.result.gaps))
+      ),
+    ],
     evidenceCoverage: {
+      // A part with nothing to measure still leaves the person without that part.
       formulaWeight: round3(
-        list.reduce((sum, p) => sum + p.result.evidenceCoverage.formulaWeight * p.weight, 0) / weightSum
+        list.reduce((sum, p) => sum + (p.result.evidenceCoverage.formulaWeight ?? 0) * p.weight, 0) / weightSum
       ),
       qcReviewed: weakest('qcReviewed'),
       dutyKnown: weakest('dutyKnown'),
@@ -504,6 +565,24 @@ export type CriticalAlert = {
   label: string;
   openedAt: string;
   resolvedAt: string | null;
+};
+
+/** One violation of a branch. Listed once, whoever it also counts for. */
+export type KpiV2Violation = {
+  issueId: string;
+  taskOccurrenceId: string | null;
+  questionKey: string;
+  label: string;
+  severity: string;
+  stationId: string | null;
+  shift: ShiftName;
+  /** Only where responsibility was approved in the issue. */
+  employeeId: string | null;
+  openedAt: string;
+  deadlineAt: string;
+  fixedAt: string | null;
+  verified: boolean;
+  state: ViolationState;
 };
 
 export type KpiV2Result = KpiV2Evaluation & {
@@ -525,6 +604,10 @@ export type KpiV2Result = KpiV2Evaluation & {
   parts: KpiPart[] | null;
   /** Shown whatever the score is, and never part of it. */
   criticalAlerts: CriticalAlert[];
+  /** Branches only: every violation behind the numbers. */
+  violationList?: KpiV2Violation[];
+  /** Employees: the stations of their published shifts. */
+  stationIds?: string[];
   /** Shared branch tasks this person carried out. Recorded, not scored. */
   sharedTasksPerformed: { completed: number; approved: number; rejected: number } | null;
   responsibilityPeriods: (ResponsibilityPeriod & {
@@ -552,6 +635,7 @@ export type KpiV2Input = {
   owners?: Map<string, string>;
   issues: KpiV2Issue[];
   rules: SlaRule[];
+  minimums?: KpiV2Minimums;
   duty: DutySnapshot;
 };
 
@@ -603,6 +687,7 @@ export function taskEvidence(input: KpiV2Input, view: 'own' | 'branch' = 'own') 
       const excludedBecause = exclusionFor(o, duty, input.asOf);
       return {
         ...o,
+        stationId: o.jobGroup,
         shift: taskShift(o, duty),
         onTime: o.submittedAt ? o.submittedAt <= o.dueAt : null,
         counted: excludedBecause === null,
@@ -613,7 +698,7 @@ export function taskEvidence(input: KpiV2Input, view: 'own' | 'branch' = 'own') 
 
 export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
   const duty = indexDuty(input.duty);
-  const ctx = { duty, asOf: input.asOf, periodEnded: input.asOf >= input.periodEndsAt, rules: input.rules };
+  const ctx = { duty, asOf: input.asOf, periodEnded: input.asOf >= input.periodEndsAt, rules: input.rules, minimums: input.minimums ?? DEFAULT_MINIMUMS };
   const occurrences = resolveOccurrences(input);
   const issues = mergeRepeatedReports(input.issues);
   /** Everything done in the branch, once each. A manager's own administrative checks are not branch work. */
@@ -685,11 +770,24 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
       };
     });
   const inPeriod = (p: ResponsibilityPeriod) => p.from <= input.periodEnd && p.to >= input.periodStart;
-  const part = (key: KpiPartKey, tasks: KpiOccurrence[], own: KpiV2Issue[]) =>
-    evaluate(tasks, own, ctx, PART_FORMULAS[key]);
+  const part = (key: KpiPartKey, tasks: KpiOccurrence[], own: KpiV2Issue[], minimum: EvidenceMinimum) =>
+    evaluate(tasks, own, ctx, PART_FORMULAS[key], minimum);
+
+  const shiftsOf = (id: string) => (duty.employee.get(id) ?? []).filter((d) => d.status === 'working');
+  /** By station and by the days published for them this month. Two stations or none known: the higher one. */
+  const employeeMinimum = (id: string): EvidenceMinimum => {
+    const shifts = shiftsOf(id);
+    const days = new Set(shifts.filter((d) => d.day >= input.periodStart).map((d) => d.day)).size;
+    const share = days ? days / ctx.minimums.fullDays : 1;
+    const known = STATIONS.filter((s) => shifts.some((d) => d.jobGroup === s));
+    const all = (known.length ? known : STATIONS).map((s) => minimumFor(ctx.minimums, s, share));
+    const top = (k: keyof EvidenceMinimum) => Math.max(...all.map((m) => m[k]));
+    return { tasks: top('tasks'), reviews: top('reviews'), violations: top('violations') };
+  };
 
   const employeeParts = (id: string, own: KpiOccurrence[]) => {
-    const shifts = (duty.employee.get(id) ?? []).filter((d) => d.status === 'working');
+    const shifts = shiftsOf(id);
+    const minimum = employeeMinimum(id);
     const at = (d: DutyDay, branchId: string | null) => !d.branchId || d.branchId === branchId;
     const inBranch = [...new Set(shifts.map((d) => d.branchId))];
     const nearby = <T>(rows: Map<string, T[]>) =>
@@ -719,12 +817,13 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
             i.createdAt >= d.shiftStartAt &&
             i.createdAt < d.shiftEndAt
         );
-      })
+      }),
+      minimum
     );
     if (shifts.length && !shifts.some((d) => d.jobGroup)) station.gaps.push('STATION_UNKNOWN');
     const w = KPI_V2_EMPLOYEE_WEIGHTS;
     const parts = combineParts([
-      { key: 'ownTasks', weight: w.ownTasks, result: part('ownTasks', own, []) },
+      { key: 'ownTasks', weight: w.ownTasks, result: part('ownTasks', own, [], minimum) },
       { key: 'stationQuality', weight: w.stationQuality, result: station },
     ]);
     // The final score is the HRM's, so no total is made here. `reasonCode` says whether both parts are ready.
@@ -749,10 +848,19 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
       .flatMap((b) => issuesByBranch.get(b) ?? [])
       .filter((i) => covers(i.branchId, ammanDay(i.createdAt)));
     const w = KPI_V2_LEADER_WEIGHTS;
+    const day = (iso: string) => Date.parse(iso) / 86_400_000;
+    const last = (a: string, b: string) => (a > b ? a : b);
+    const first = (a: string, b: string) => (a < b ? a : b);
+    const covered = periods.reduce(
+      (n, p) => n + day(first(p.to, input.periodEnd)) - day(last(p.from, input.periodStart)) + 1,
+      0
+    );
+    const share = covered / (day(input.periodEnd) - day(input.periodStart) + 1);
+    const minimum = minimumFor(ctx.minimums, 'leader', periods.length ? share : 1);
     const combined = combineParts([
-      { key: 'branchQuality', weight: w.branchQuality, result: part('branchQuality', tasks, []) },
-      { key: 'teamFollowUp', weight: w.teamFollowUp, result: part('teamFollowUp', [...tasks, ...admin], []) },
-      { key: 'correctiveActions', weight: w.correctiveActions, result: part('correctiveActions', [], found) },
+      { key: 'branchQuality', weight: w.branchQuality, result: part('branchQuality', tasks, [], minimum) },
+      { key: 'teamFollowUp', weight: w.teamFollowUp, result: part('teamFollowUp', [...tasks, ...admin], [], minimum) },
+      { key: 'correctiveActions', weight: w.correctiveActions, result: part('correctiveActions', [], found, minimum) },
     ]);
     if (duty.state === 'linked' && !periods.length) combined.gaps.unshift('NO_RESPONSIBILITY_PERIOD');
     return combined;
@@ -768,6 +876,24 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
     return { ...none, rated: true, reasonCode: 'INCOMPLETE' as const, gaps: ['KPI_UNDECIDED' as const] };
   };
 
+  const violationOf = (i: KpiV2Issue): KpiV2Violation => {
+    const { state, deadline } = judgeViolation(i, input.asOf, input.rules);
+    return {
+      issueId: i.id,
+      taskOccurrenceId: i.taskOccurrenceId,
+      questionKey: i.questionKey,
+      label: i.questionLabel,
+      severity: i.severity,
+      stationId: i.station ?? null,
+      shift: shiftAt(i.createdAt),
+      employeeId: i.proven ? i.assigneeEmployeeId : null,
+      openedAt: i.createdAt.toISOString(),
+      deadlineAt: deadline.toISOString(),
+      fixedAt: i.resolvedAt?.toISOString() ?? null,
+      verified: i.verified ?? false,
+      state,
+    };
+  };
   const area = (scope: KpiScope, subjectId: string, branchId: string, tasks: KpiOccurrence[], own: KpiV2Issue[]) => ({
     ...base(scope, subjectId, branchId),
     ...evaluate(tasks, own, ctx),
@@ -781,7 +907,7 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
   for (const { id } of input.branches) {
     const tasks = workByBranch.get(id) ?? [];
     const own = issuesByBranch.get(id) ?? [];
-    results.push(area('branch', id, id, tasks, own));
+    results.push({ ...area('branch', id, id, tasks, own), violationList: own.map(violationOf) });
     const shifts = group(tasks, (o) => taskShift(o, duty));
     const shiftIssues = group(own, (i) => shiftAt(i.createdAt));
     for (const shift of ['morning', 'evening']) {
@@ -790,7 +916,7 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
     }
     const stations = group(tasks, (o) => o.jobGroup);
     const stationIssues = group(own, (i) => i.station ?? null);
-    for (const station of ['barista', 'kitchen']) {
+    for (const station of STATIONS) {
       if (!stations.has(station) && !stationIssues.has(station)) continue;
       results.push(area('station', `${id}:${station}`, id, stations.get(station) ?? [], stationIssues.get(station) ?? []));
     }
@@ -801,9 +927,12 @@ export function computeKpiV2(input: KpiV2Input): KpiV2Result[] {
     const performed = doneByPerson.get(e.id) ?? [];
     results.push({
       ...base(scope, e.id, e.branchId),
-      ...evaluate(own, [], ctx, PART_FORMULAS.ownTasks),
+      ...evaluate(own, [], ctx, PART_FORMULAS.ownTasks, scope === 'employee' ? employeeMinimum(e.id) : undefined),
       ...personScore(e.id, scope, own),
       criticalAlerts: alerts(issues.filter((i) => i.proven && i.assigneeEmployeeId === e.id)),
+      ...(scope === 'employee'
+        ? { stationIds: STATIONS.filter((s) => shiftsOf(e.id).some((d) => d.jobGroup === s)) }
+        : {}),
       sharedTasksPerformed: {
         completed: performed.length,
         approved: performed.filter((o) => o.review === 'approved').length,

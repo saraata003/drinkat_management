@@ -1,6 +1,6 @@
 # KPI v2
 
-Operational performance for the company, branches, shifts, stations and people. Formula version `2027.5`, from the owner's specification of 30/12/2026. Staging runs it since that day, with invented people only. Production does not: v2 stays off there until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
+Operational performance for the company, branches, shifts, stations and people. Formula version `2027.6`, from the owner's specification of 30/12/2026 and decisions of 31/12/2026. Staging runs it since that day, with invented people only. Production does not: v2 stays off there until `KPI_V2_ENABLED=1` is set, and it never feeds pay, bonuses, deductions or warnings.
 
 Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads the HRM), `kpi-v2-duty.ts` (duty data the rules use), `kpi-v2-data.ts` (loading and storage), `kpi-v2-hrm-feed.ts` (response for the HRM). Tests: `npm run verify:kpi-v2`, and `scripts/kpi-v2-scenarios.ts` against a real database (local copy or staging), and `scripts/kpi-v2-scale.ts` for 500 employees.
 
@@ -27,8 +27,12 @@ Code: `src/lib/kpi-v2-engine.ts` (rules, pure), `kpi-v2-hrm-client.ts` (reads th
 - **Closed branch days** are left out. On a person's score, tasks are also left out on leave, holidays, days off, and when the shift covers less than one hour of the window; the branch still needed them.
 - **One mistake, one effect:** a rejected photo sent on time counts as on time and lowers quality only. A problem reported again while the first report is open is one violation.
 - **Waiting for QC** is neither approved nor rejected, and never lowers a score. It only holds a final number while too few checks are reviewed.
-- **A violation** reaches a person only through their station, during their published shift, or when their responsibility was approved in the issue (`employee_error`); then it is theirs alone. The station is read from the wording of the question; unknown stays with the branch.
+- **A violation** reaches a person only through their station, during their published shift, or when their responsibility was approved in the issue (`employee_error`); then it is theirs alone. Its station id is fixed when it is raised, from the station chosen for the question (KPI page, `KpiV2QuestionStation`), never from wording. Without one it stays with the branch.
 - **An employee's final score is the HRM's** (owner's decision, 31/12/2026, staging). QC supplies `ownTasks` and `stationQuality`; the HRM adds individual performance and discipline and works out the total. QC stores and shows no total for employees. HR notes written in this app are not read. Who makes a manager's final score is not decided.
+- **A violation inside its time limit** is not judged: it is neither a failure nor a success until it is fixed or the limit passes. It counts as fixed when the branch reports it fixed, however long QC takes to verify. A reopened one is open again.
+- **Not applicable is not missing.** Each component has a `state`: `counted`, `too_few`, `awaiting` (QC review, a window or a time limit still open), `missing` (the HRM has not sent duty data) or `not_applicable` (nothing to measure). Only what should have been there lowers `evidenceCoverage`.
+- **On time and evidence quality are separate.** On time compares when it was sent with when it was due. Quality is QC's decision. Neither depends on when QC reviewed it.
+- **1 to 14 January 2027** is for observation and calibration (`KPI_V2_CALIBRATION`). The days are calculated; no action may be based on them.
 - **Critical violations** are listed in `criticalAlerts` whatever the score is.
 
 ## Formula
@@ -43,6 +47,8 @@ A photo is 100 when QC approves it and 0 when QC rejects it. The AI score is not
 
 The company, each branch, shift and station use this table on their own tasks. Each person's score is made of parts:
 
+**Minimums** are set on the KPI page for barista, kitchen, branch manager, and branch/shift/station (`QcAppConfig` row `kpi_v2_minimums:v1`, with the last 50 changes). The tables show the defaults. A person's task and review minimums shrink with the days published for them: 22 days need the full number, 11 days half, never under 5. A manager's shrink with the share of the month they were responsible.
+
 | Person | Part | Weight | Measure | Minimum |
 | --- | --- | --- | --- | --- |
 | Staff | from the HRM | 40 | individual performance and discipline | set there |
@@ -52,7 +58,7 @@ The company, each branch, shift and station use this table on their own tasks. E
 | | `teamFollowUp` | 30 | tasks with a named owner 50, tasks done on time 50 | 10 tasks |
 | | `correctiveActions` | 20 | violations resolved in time | 3; below that the weight is shared, so no violations is not a shortfall |
 
-A part below its minimum has no score. For a manager that leaves the whole score empty, never zero, and `gaps` names why: `PERIOD_RUNNING`, `NO_PUBLISHED_SHIFT`, `DUTY_UNKNOWN`, `FEW_TASKS`, `FEW_REVIEWED`, `AWAITING_REVIEW`, `STATION_UNKNOWN`, `NO_RESPONSIBILITY_PERIOD`, `KPI_UNDECIDED`, `SOURCE_UNAVAILABLE`, `HRM_NOT_LINKED`. The page shows these as Insufficient Data. Photos a manager sends are not part of their score.
+A part below its minimum has no score. For a manager that leaves the whole score empty, never zero, and `gaps` names why: `PERIOD_RUNNING`, `NO_PUBLISHED_SHIFT`, `DUTY_UNKNOWN`, `FEW_TASKS`, `FEW_REVIEWED`, `AWAITING_REVIEW`, `STATION_UNKNOWN`, `NO_TASKS_ASSIGNED`, `NO_STATION_TASKS`, `NO_RESPONSIBILITY_PERIOD`, `KPI_UNDECIDED`, `SOURCE_UNAVAILABLE`, `HRM_NOT_LINKED`. The page shows these as Insufficient Data. Photos a manager sends are not part of their score.
 
 The part weights are the owner's. The splits inside `stationQuality` and `teamFollowUp`, the minimums and the task difficulty are a proposal. How the HRM splits its 40 is open on that side.
 
@@ -69,7 +75,7 @@ GET /api/integrations/hr/kpi/v2/tasks?period=2027-01&branchId=...[&limit=500][&c
 
 The first returns the latest stored results. The second lists the tasks behind a branch month, read live; follow `nextCursor` until it is `null`.
 
-Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in the answer changes), `generatedAt`, `period`, `periodStart`, `periodEnd`, `dataThrough` (the oldest among the results), `employees[]`, `branches[]`.
+Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in the answer changes), `generatedAt`, `period`, `periodStart`, `periodEnd`, `dataThrough` (the oldest among the results), `calibration` (`from`, `to`), `employees[]`, `branches[]`.
 
 | `employees[]` | Meaning |
 | --- | --- |
@@ -95,9 +101,15 @@ Top level: `apiVersion`, `formulaVersion`, `revision` (grows when any result in 
 | `responsibilityPeriods` | leaders: branch result for their own dates only. `startUnknown`: the HRM has no start date, so it counts from the start of the period |
 | `criticalViolations` | listed whatever the score is, with `issueId` and `taskOccurrenceId` |
 
-`branches[]` has `branchId`, `name`, `quality`, `criticalViolations`, `leaders[]` (`employeeId`, `from`, `to`) and `periods[]` (the branch result for each leader's dates).
+`employees[].stationIds` lists the stations of their published shifts.
 
-Each quality block has `score`, `status` (`published`, `provisional` or `not_rated`), `reasonCode`, `preliminaryScore`, `evidenceCoverage`, `required`, `done`, `reviewed`, `awaitingReview`, `late`, `missed` and `notDueYet`. In `/tasks`, `taskOccurrenceId` is stable: the same task on the same day always has the same id.
+`branches[]` has `branchId`, `name`, `quality`, `criticalViolations`, `violations[]`, `leaders[]` (`employeeId`, `from`, `to`) and `periods[]` (the branch result for each leader's dates).
+
+Each quality block has `score`, `status` (`published`, `provisional` or `not_rated`), `reasonCode`, `preliminaryScore`, `evidenceCoverage`, `required`, `done`, `reviewed`, `awaitingReview`, `late`, `missed`, `notDueYet`, `notApplicable`, `missingDutyData`, `timeliness` (`score`, `onTime`, `late`, `missed`), `evidence` (`score`, `approved`, `rejected`, `awaitingReview`) and `violations` (`fixed_in_time`, `fixed_late`, `overdue`, `within_deadline`: counts).
+
+`branches[].violations[]` lists each violation once: `issueId`, `taskOccurrenceId`, `questionKey`, `label`, `severity`, `stationId`, `shift`, `employeeId` (only where responsibility was approved), `openedAt`, `deadlineAt`, `fixedAt`, `verified`, `state`. They are already inside the QC scores, so the HRM must not deduct them again.
+
+In `/tasks`, `stationId` and `evidenceId` (the submission) come with each task, and `taskOccurrenceId` is stable: the same task on the same day always has the same id.
 
 | `reasonCode` | Meaning |
 | --- | --- |
@@ -130,8 +142,10 @@ API v1 is for display and comparison only.
 **Linking ids.** The HRM uses its own employee and branch ids. Save the links in `QcAppConfig` under `hrm_id_map:v1`:
 
 ```json
-{ "employees": { "<HRM id>": "<id here>" }, "branches": { "<HRM id>": "<id here>" } }
+{ "employees": { "<HRM id>": "<id here>" }, "branches": { "<HRM id>": "<id here>" }, "stations": { "<HRM id>": "barista" } }
 ```
+
+Station ids here are `barista` and `kitchen` and never change. `stations` takes the HRM's station ids or its job title keys. A station that is not linked is unknown; names and titles are never read.
 
 An HRM id that equals an id here needs no link. Until a branch is linked, its results stay `INCOMPLETE`.
 
@@ -143,7 +157,7 @@ Optional fields per employee, asked for on 30/12/2026 and unknown until the HRM 
 
 1. The owner approves the formula, the minimums, and the leader weights.
 2. `HRM_DUTY_API_URL` and `HRM_DUTY_API_KEY` are set, ids are linked, and leave and closures are checked on real days.
-3. `prisma/migrations/0030_kpi_v2_results.sql`, `0031_kpi_v2_assignment.sql` and `0032_ops_responsibilities.sql` are applied. They only add tables and columns.
+3. `prisma/migrations/0030_kpi_v2_results.sql`, `0031_kpi_v2_assignment.sql`, `0032_ops_responsibilities.sql` and `0033_station_ids.sql` are applied. They only add tables and columns.
 4. `KPI_V2_ENABLED=1` is set, on staging first.
 
 To switch off, remove `KPI_V2_ENABLED`. The KPI page and v1 go back to how they are today.

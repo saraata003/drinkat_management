@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 import { PrismaD1 } from '@prisma/adapter-d1';
 import { computeAndStoreEmployeeKpi } from '../src/lib/kpi-compute';
+import { createIssuesFromFailedAnswers } from '../src/lib/issue-lifecycle';
 import { computeAndStoreKpiV2, readKpiV2Results } from '../src/lib/kpi-v2-data';
 import { emptyDuty } from '../src/lib/kpi-v2-duty';
 import { toDutySnapshot } from '../src/lib/kpi-v2-hrm-client';
@@ -132,7 +133,9 @@ async function reset(prisma: PrismaClient) {
   await prisma.kpiV2EmployeeSetting.deleteMany({ where: { employeeId: mine } });
   await prisma.photoCheckEmployeeSetting.deleteMany({ where: { employeeId: mine } });
   await prisma.kpiV2EmployeeAssignment.deleteMany({ where: { employeeId: mine } });
-  await prisma.issue.deleteMany({ where: { id: mine } });
+  await prisma.kpiV2IssueStation.deleteMany({ where: { issueId: mine } });
+  await prisma.kpiV2QuestionStation.deleteMany({ where: { templateId: mine } });
+  await prisma.issue.deleteMany({ where: { branchId: here } });
   await prisma.photoCheckSubmission.deleteMany({ where: { branchId: here } });
   await prisma.photoCheckTask.deleteMany({ where: { branchId: here } });
   await prisma.photoCheckSchedule.deleteMany({ where: { id: mine } });
@@ -386,16 +389,43 @@ async function main() {
     await send(prisma, sent);
     // Three barista violations in the evening, one of them reported twice while open, all closed late or not at all.
     const issues = [
-      ['v1', 'باريستا: نظافة البار', 'bar', 5, '20:00', null],
-      ['v1-again', 'باريستا: نظافة البار', 'bar', 6, '20:00', null],
-      ['v2', 'باريستا: حرارة الحليب', 'milk', 7, '21:00', null],
-      ['v3', 'باريستا: ترتيب الثلاجة', 'fridge', 9, '20:30', null],
+      ['v1', 'نظافة البار', 'bar', 5, '20:00', 'barista'],
+      ['v1-again', 'نظافة البار', 'bar', 6, '20:00', 'barista'],
+      ['v2', 'حرارة الحليب', 'milk', 7, '21:00', 'barista'],
+      ['v3', 'ترتيب الثلاجة', 'fridge', 9, '20:30', 'barista'],
+      // Fixed the same day; QC verified it weeks later. The wording says barista, the station id says kitchen.
+      ['fixed', 'باريستا: نظافة الشواية', 'grill', 8, '09:00', 'kitchen'],
+      // Raised on the last evening: its time limit has not passed when the month is calculated.
+      ['fresh', 'أرضية البار', 'floor', 31, '23:00', 'barista'],
     ] as const;
-    for (const [key, questionLabel, questionKey, n, hm, closedAt] of issues) {
+    for (const [key, questionLabel, questionKey, n, hm, stationId] of issues) {
+      const createdAt = at(D(n), hm);
       await prisma.issue.create({
-        data: { id: id(key), sourceAnswerId: id(key), branchId: A, questionKey, questionLabel, severity: 'medium', createdAt: at(D(n), hm), closedAt },
+        data: { id: id(key), sourceAnswerId: id(key), branchId: A, questionKey, questionLabel, severity: 'medium', createdAt },
       });
+      await prisma.kpiV2IssueStation.create({ data: { issueId: id(key), stationId, createdAt } });
     }
+    await prisma.issueEvent.create({ data: { issueId: id('fixed'), toStatus: 'fixed', createdAt: at(D(8), '13:00') } });
+    await prisma.issue.update({
+      where: { id: id('fixed') },
+      data: { status: 'closed', verifiedAt: at(D(30), '12:00'), closedAt: at(D(30), '12:00') },
+    });
+    // A failed answer on a real form: the violation takes the station id of its question.
+    await prisma.kpiV2QuestionStation.create({
+      data: { templateId: id('form'), questionKey: 'clean', stationId: 'kitchen', updatedById: 'kpitest' },
+    });
+    const raised = await createIssuesFromFailedAnswers(prisma, {
+      submissionId: id(`own-noPhoto-${D(1)}-sent`),
+      inspectionTaskId: null,
+      branchId: A,
+      answers: { clean: 'no' },
+      fields: [{ key: 'clean', label: 'باريستا: نظيف؟', type: 'select', options: ['yes', 'no'], passValues: ['yes'], failValues: ['no'] }],
+      defaultAssigneeEmployeeId: null,
+    });
+    const raisedStation = await prisma.kpiV2IssueStation.findUnique({ where: { issueId: raised.issueIds[0] } });
+    await prisma.kpiV2IssueStation.deleteMany({ where: { issueId: { in: raised.issueIds } } });
+    await prisma.issue.deleteMany({ where: { id: { in: raised.issueIds } } });
+    await prisma.kpiV2QuestionStation.deleteMany({ where: { templateId: id('form') } });
 
     const end = at('2027-02-01', '12:00');
     await compute(end);
@@ -409,7 +439,26 @@ async function main() {
       assert.equal(issue('am').evidenceCount, 0);
       assert.equal(issue('pm').score, 0);
       assert.equal(issue('branch:evening').evidenceCount, 3);
-      assert.equal(issue('branch:morning').evidenceCount, 0);
+      // Only the kitchen one that was fixed the same morning.
+      assert.deepEqual([issue('branch:morning').evidenceCount, issue('branch:morning').score], [1, 100]);
+    });
+    check('المحطة من رقمها الثابت وليس من نص السؤال', () => {
+      assert.equal(raisedStation?.stationId, 'kitchen');
+      const list = new Map(r.get('branch').violationList!.map((v) => [v.issueId.replace('kpitest-', ''), v]));
+      assert.equal(list.get('fixed')!.stationId, 'kitchen');
+    });
+    check('مخالفة عولجت بوقتها وتأخر QC بتأكيدها: ضمن المهلة', () => {
+      const fixed = r.get('branch').violationList!.find((v) => v.issueId === id('fixed'))!;
+      assert.deepEqual([fixed.state, fixed.verified], ['fixed_in_time', true]);
+    });
+    check('مخالفة مفتوحة لم تنتهِ مهلتها: ليست إخفاقًا', () => {
+      assert.equal(r.get('branch').violations.within_deadline, 1);
+      assert.equal(r.get('branch').violations.overdue, 3);
+    });
+    check('غير منطبق منفصل عن الناقص', () => {
+      assert.deepEqual([r.get('am').counts.notApplicable, r.get('am').counts.dutyUnknown], [r.get('am').counts.excluded, 0]);
+      const state = r.get('branch-2').components.find((c) => c.key === 'issue_resolution')!.state;
+      assert.deepEqual([state, r.get('branch-2').evidenceCoverage.formulaWeight], ['not_applicable', 1]);
     });
     check('الموظف: QC يعطي 30% مهامه و30% جودة محطته، والعلامة النهائية في الـHR', () => {
       for (const key of ['am', 'pm', 'cook', 'noPhoto']) {
@@ -458,7 +507,7 @@ async function main() {
       const branch = r.get('branch');
       // Six photo tasks a day, and the 34 personal checks. Up to three people were sent each photo task.
       assert.equal(branch.counts.required, 31 * 6 + 34);
-      assert.equal(branch.components.find((c) => c.key === 'issue_resolution')!.evidenceCount, 3);
+      assert.equal(branch.components.find((c) => c.key === 'issue_resolution')!.evidenceCount, 4);
       const sum = (keys: string[]) => keys.reduce((n, k) => n + r.get(k).counts.required, 0);
       assert.equal(sum(['branch:morning', 'branch:evening']), branch.counts.required);
       assert.ok(r.get('pm').parts!.every((p) => p.key === 'stationQuality' || p.components.every((c) => c.key !== 'issue_resolution')));

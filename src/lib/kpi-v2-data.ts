@@ -12,7 +12,8 @@ import {
   type Responsibility,
   type TransferReason,
 } from '@/lib/kpi-v2-responsibility';
-import { loadDutySnapshot, stationOf } from '@/lib/kpi-v2-hrm-client';
+import { loadMinimums } from '@/lib/kpi-v2-minimums';
+import { loadDutySnapshot } from '@/lib/kpi-v2-hrm-client';
 import {
   ammanDay,
   classifyTaskScope,
@@ -121,7 +122,7 @@ export async function loadPhotoOccurrences(
         periodKey: true,
         windowStartAt: true,
         dueAt: true,
-        submission: { select: { employeeId: true, submittedAt: true, status: true } },
+        submission: { select: { id: true, employeeId: true, submittedAt: true, status: true } },
       },
     }),
   ]);
@@ -136,7 +137,7 @@ export async function loadPhotoOccurrences(
   const build = (
     id: string,
     row: { scheduleId: string; branchId: string; periodKey: string; windowStartAt: Date; dueAt: Date },
-    submission: { employeeId: string; submittedAt: Date; status: string } | null
+    submission: { id: string; employeeId: string; submittedAt: Date; status: string } | null
   ) => {
     const schedule = scheduleById.get(row.scheduleId);
     if (!schedule) return;
@@ -157,6 +158,7 @@ export async function loadPhotoOccurrences(
       responsibleEmployeeId: schedule.employeeId,
       performedByEmployeeId: submission?.employeeId ?? null,
       submittedAt: submission?.submittedAt ?? null,
+      evidenceId: submission?.id ?? null,
       review,
       // The QC decision only. The AI score is advice, and most approved photos have none.
       quality: review === 'approved' ? 100 : review === 'rejected' ? 0 : null,
@@ -184,7 +186,8 @@ export async function loadInspectionOccurrences(
   days: { from: string; to: string },
   branchId?: string
 ): Promise<{ occurrences: KpiOccurrence[]; occurrenceByTaskId: Map<string, string> }> {
-  const tasks = await prisma.inspectionTask.findMany({
+  const [tasks, questionStations] = await Promise.all([
+    prisma.inspectionTask.findMany({
     where: { periodKey: { gte: days.from, lte: days.to }, branchId, status: { notIn: ['cancelled', 'excused'] } },
     select: {
       id: true,
@@ -197,11 +200,18 @@ export async function loadInspectionOccurrences(
       status: true,
       submittedAt: true,
       submissionId: true,
-      templateVersion: { select: { category: true, fieldsJson: true } },
+      templateVersion: { select: { category: true, fieldsJson: true, templateId: true } },
       schedule: { select: { role: true, employee: { select: { role: true } } } },
     },
     orderBy: [{ submittedAt: 'asc' }, { id: 'asc' }],
-  });
+    }),
+    prisma.kpiV2QuestionStation.findMany({ select: { templateId: true, stationId: true } }),
+  ]);
+  // A form that is about one station belongs to it. One about several stays with the branch.
+  const formStations = new Map<string, Set<string>>();
+  for (const q of questionStations) {
+    formStations.set(q.templateId, (formStations.get(q.templateId) ?? new Set()).add(q.stationId));
+  }
   const completed = tasks.filter((t) => t.status === 'completed' && t.submissionId);
   // Joined through the task period rather than an id list: D1 caps bound parameters per query.
   const submissions = completed.length
@@ -249,11 +259,12 @@ export async function loadInspectionOccurrences(
       const parts = answerQualityParts(parseTemplateFields(t.templateVersion.fieldsJson), answers);
       quality = parts.weightSum ? (parts.scoreSum / parts.weightSum) * 100 : null;
     }
+    const stationsOfForm = formStations.get(t.templateVersion.templateId);
     byOccurrence.set(id, {
       taskOccurrenceId: id,
       scope,
       typeCode: `inspection_${t.templateVersion.category}`,
-      jobGroup: null,
+      jobGroup: stationsOfForm?.size === 1 ? [...stationsOfForm][0] : null,
       branchId: t.branchId,
       day: t.periodKey,
       windowStartAt: t.createdAt < t.dueAt ? t.createdAt : t.dueAt,
@@ -261,6 +272,7 @@ export async function loadInspectionOccurrences(
       responsibleEmployeeId: scope === 'branch' ? null : t.assigneeEmployeeId,
       performedByEmployeeId: isDone ? t.assigneeEmployeeId : null,
       submittedAt: isDone ? t.submittedAt : null,
+      evidenceId: isDone ? t.submissionId : null,
       review,
       quality,
     });
@@ -288,7 +300,7 @@ export async function loadKpiV2Input(
   const dayKeys = photoPeriodKeysForKpi(period);
   const bounds = kpiPeriodInstantBounds(period)!;
   const days = { from: dayKeys[0], to: dayKeys[dayKeys.length - 1] };
-  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows, settings, profiles, responsibilities] = await Promise.all([
+  const [duty, ownerRows, branches, employees, rules, photos, inspections, issueRows, settings, profiles, responsibilities, issueStations, minimums] = await Promise.all([
     opts.duty ?? loadMonthDuty(prisma, days, opts.recordSync),
     prisma.kpiV2TaskOwner.findMany({
       where: { day: { gte: days.from, lte: days.to } },
@@ -320,13 +332,20 @@ export async function loadKpiV2Input(
         createdAt: true,
         closedAt: true,
         verifiedAt: true,
+        events: { where: { toStatus: 'fixed' }, select: { createdAt: true }, orderBy: { createdAt: 'desc' }, take: 1 },
         responsibilityDecision: { select: { classification: true, approvedAt: true } },
       },
     }),
     prisma.kpiV2EmployeeSetting.findMany({ select: { employeeId: true, enabled: true } }),
     prisma.kpiV2EmployeeAssignment.findMany(),
     prisma.kpiV2Responsibility.findMany(),
+    prisma.kpiV2IssueStation.findMany({
+      where: { createdAt: { gte: bounds.start } },
+      select: { issueId: true, stationId: true },
+    }),
+    loadMinimums(prisma),
   ]);
+  const issueStation = new Map(issueStations.map((s) => [s.issueId, s.stationId]));
   const chosenTest = new Map(profiles.map((p) => [p.employeeId, p.testAccount]));
   const people = employees.filter(
     (e) => !isTestAccount({ name: e.name, email: e.user?.email }, chosenTest.get(e.id))
@@ -342,8 +361,12 @@ export async function loadKpiV2Input(
       questionLabel: i.questionLabel,
       severity: i.severity,
       createdAt: i.createdAt,
-      resolvedAt: i.status === 'closed' || i.status === 'verified' ? i.closedAt ?? i.verifiedAt : null,
-      station: stationOf(null, i.questionLabel) ?? null,
+      // The last time the branch reported it fixed. A reopened one is open again.
+      resolvedAt: ['fixed', 'verified', 'closed'].includes(i.status)
+        ? i.events[0]?.createdAt ?? i.verifiedAt ?? i.closedAt
+        : null,
+      verified: i.status === 'verified' || i.status === 'closed',
+      station: issueStation.get(i.id) ?? null,
       proven: i.responsibilityDecision?.classification === 'employee_error' && !!i.responsibilityDecision.approvedAt,
     })
   );
@@ -360,6 +383,7 @@ export async function loadKpiV2Input(
     owners: new Map(ownerRows.map((r) => [r.taskOccurrenceId, r.employeeId])),
     issues,
     rules,
+    minimums,
     duty: withStations(duty, stations),
   };
 }

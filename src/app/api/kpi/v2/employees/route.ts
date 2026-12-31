@@ -37,6 +37,7 @@ export const GET = withApiErrors(async function GET() {
     prisma.user.findUnique({ where: { id: session.user.id }, select: { photoOpsAdmin: true } }),
   ]);
   const state = resolveKpiSwitch(rows, settings, duty.people);
+  const jobTitle = new Map(duty.people.map((p) => [p.employeeId, p.jobTitle ?? null]));
   const chosen = new Set(settings.map((s) => s.employeeId));
   const placed = new Map(assignments.map((a) => [a.employeeId, a]));
   const stations = knownStations(assignments, responsibilities);
@@ -49,6 +50,7 @@ export const GET = withApiErrors(async function GET() {
       branchName: e.branch.name,
       kpi: state.get(e.id),
       source: chosen.has(e.id) ? 'manual' : 'hrm',
+      jobTitle: jobTitle.get(e.id) ?? null,
       photoTasks: Boolean(e.photoCheckSetting?.required),
       leader: isLeaderRole(e.role),
       station: placed.get(e.id)?.station ?? null,

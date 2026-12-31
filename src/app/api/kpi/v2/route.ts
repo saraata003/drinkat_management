@@ -32,6 +32,6 @@ export const GET = withApiErrors(async function GET(req: NextRequest) {
     sync,
     results: stored
       .filter((r) => canSeeResult(access, r))
-      .map((r) => ({ ...r, name: names.get(r.subjectId) ?? '—', branchName: names.get(r.branchId) ?? '—' })),
+      .map(({ violationList: _named, ...r }) => ({ ...r, name: names.get(r.subjectId) ?? '—', branchName: names.get(r.branchId) ?? '—' })),
   });
 });

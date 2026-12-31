@@ -1,4 +1,4 @@
-import { KPI_V2_API_VERSION, KPI_V2_FORMULA_VERSION, KPI_V2_HRM_WEIGHT, type KpiPartKey, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
+import { KPI_V2_API_VERSION, KPI_V2_CALIBRATION, KPI_V2_FORMULA_VERSION, KPI_V2_HRM_WEIGHT, type KpiPartKey, type KpiV2Evaluation } from '@/lib/kpi-v2-engine';
 import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
 
 /** Stored v2 results in the shape the HRM reads. Pure: nothing is calculated again here. */
@@ -6,7 +6,7 @@ import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
 export const LEGACY_FORMULA_VERSION = 'legacy-v1';
 
 type Rated = Pick<KpiV2Evaluation, 'score' | 'preliminaryScore' | 'reasonCode' | 'counts' | 'evidenceCoverage'> &
-  Partial<Pick<KpiV2Evaluation, 'gaps'>>;
+  Partial<Pick<KpiV2Evaluation, 'gaps' | 'evidenceQuality' | 'violations'>>;
 
 /** published: final `score`. provisional: only `preliminaryScore`, keep out of averages. */
 export const scoreStatusOf = (r: Pick<Rated, 'score' | 'preliminaryScore'>) =>
@@ -15,7 +15,7 @@ export const scoreStatusOf = (r: Pick<Rated, 'score' | 'preliminaryScore'>) =>
 /** 0-100: the weakest of the three parts, so one missing source cannot hide behind the others. */
 export function coveragePercent(c: Rated['evidenceCoverage']): number {
   const parts = [c.formulaWeight, c.qcReviewed, c.dutyKnown].filter((n): n is number => n != null);
-  return Math.round(Math.min(...parts) * 100);
+  return parts.length ? Math.round(Math.min(...parts) * 100) : 0;
 }
 
 function quality(r: Rated) {
@@ -33,6 +33,25 @@ function quality(r: Rated) {
     late: r.counts.completedLate,
     missed: r.counts.missed,
     notDueYet: r.counts.notDueYet,
+    /** Nothing was asked: leave, day off, closed. Not missing data. */
+    notApplicable: r.counts.notApplicable,
+    /** The HRM had not said who was on duty. */
+    missingDutyData: r.counts.dutyUnknown,
+    /** Sent on time. Judged by when it was sent, never by when QC reviewed it. */
+    timeliness: {
+      score: r.counts.required ? Math.round((r.counts.completedOnTime / r.counts.required) * 1000) / 10 : null,
+      onTime: r.counts.completedOnTime,
+      late: r.counts.completedLate,
+      missed: r.counts.missed,
+    },
+    /** QC's decisions on what was sent. What waits for a review is in neither score. */
+    evidence: {
+      score: r.evidenceQuality ?? null,
+      approved: r.counts.approved,
+      rejected: r.counts.rejected,
+      awaitingReview: r.counts.pendingQc,
+    },
+    violations: r.violations ?? null,
   };
 }
 
@@ -97,6 +116,8 @@ export function buildHrKpiV2Feed(input: {
     dataThrough: input.results.reduce<string | null>((min, r) => (!min || r.dataThrough < min ? r.dataThrough : min), null),
     timeZone: 'Asia/Amman',
     employmentDecisionUse: false,
+    /** Days watched to adjust the rules. No action may be based on them. */
+    calibration: KPI_V2_CALIBRATION,
     employees: input.results
       .filter((r) => r.scope === 'employee' || r.scope === 'leader')
       .map((r) => {
@@ -107,6 +128,7 @@ export function buildHrKpiV2Feed(input: {
           name: e?.name ?? null,
           role: e?.role ?? null,
           employeeStatus: e?.status ?? null,
+          stationIds: r.stationIds ?? [],
           branch: { id: r.branchId, name: branchName.get(r.branchId) ?? null },
           resultId: r.resultId,
           revision: r.revision,
@@ -161,6 +183,7 @@ export function buildHrKpiV2Feed(input: {
       quality: quality(r),
       components: r.components,
       criticalViolations: r.criticalAlerts,
+      violations: r.violationList ?? [],
       leaders: r.responsibilityPeriods.map((p) => ({ employeeId: p.employeeId, from: p.from, to: p.to })),
       periods: r.responsibilityPeriods.map((p) => ({
         employeeId: p.employeeId,

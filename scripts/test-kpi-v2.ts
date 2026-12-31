@@ -16,7 +16,8 @@ import {
   type KpiV2Input,
   type KpiV2Issue,
 } from '../src/lib/kpi-v2-engine';
-import { fetchHrmDuty, stationOf, toDutySnapshot } from '../src/lib/kpi-v2-hrm-client';
+import { fetchHrmDuty, stationIdOf, toDutySnapshot } from '../src/lib/kpi-v2-hrm-client';
+import { DEFAULT_MINIMUMS, minimumFor, minimumsSchema } from '../src/lib/kpi-v2-minimums';
 import { buildHrKpiV2Feed } from '../src/lib/kpi-v2-hrm-feed';
 import {
   assignTaskOwners,
@@ -490,13 +491,14 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   assert.deepEqual(give([works('e1', dayOf(5)), night], split, midnight), ['e2', null], 'after midnight is still the evening shift');
   assert.deepEqual(
     [
-      stationOf('barista', 'kitchenSpecialist'),
-      stationOf(null, 'baristaAssociate'),
-      stationOf(undefined, 'kitchenSpecialist'),
-      stationOf(null, 'cashier'),
-      stationOf('all', 'baristaAssociate'),
+      stationIdOf({}, 'barista', 'kitchenSpecialist'),
+      stationIdOf({ baristaAssociate: 'barista' }, null, 'baristaAssociate'),
+      stationIdOf({ 'ST-02': 'kitchen' }, 'ST-02'),
+      stationIdOf({}, null, 'baristaAssociate'),
+      stationIdOf({}, 'Barista station'),
     ],
-    ['barista', 'barista', 'kitchen', undefined, undefined]
+    ['barista', 'barista', 'kitchen', undefined, undefined],
+    'by id or a saved link, never by reading a name'
   );
 }
 
@@ -524,6 +526,47 @@ assert.equal(run({ period: '2026-12', periodStart: '2026-12-01', periodEnd: '202
   assert.deepEqual(run({ ...base, issues: late }).get('m1').parts!.map((p) => p.score), [100, 62.5, 0], 'open violations lower their own part only');
   const nobody = run({ ...base, duty: linked() }).get('m1');
   assert.deepEqual([nobody.score, nobody.gaps[0]], [null, 'NO_RESPONSIBILITY_PERIOD']);
+}
+
+// 12e. Violations against their time limit, not applicable apart from missing, minimums by role and days
+{
+  const occurrences = DAYS.map((d) => task(d, done(d)));
+  const rules = [{ severity: 'medium', slaHours: 48, active: true }];
+  const fixed = [1, 2, 3].map((n) => issue(n));
+  const open = issue(20, { resolvedAt: null });
+  const midMonth = (asOf: Date) => run({ occurrences, issues: [...fixed, open], rules, asOf }).branch;
+  const within = midMonth(at(dayOf(21), '10:00'));
+  assert.deepEqual([part(within, 'issue_resolution').score, within.violations.within_deadline], [100, 1], 'still inside its time limit: not a failure');
+  const over = midMonth(at(dayOf(23), '10:00'));
+  assert.deepEqual([part(over, 'issue_resolution').score, over.violations.overdue], [75, 1]);
+  assert.deepEqual(over.violationList!.map((v) => v.state), ['fixed_in_time', 'fixed_in_time', 'fixed_in_time', 'overdue']);
+  assert.equal(over.violationList![3].deadlineAt, at(dayOf(22), '10:00').toISOString());
+
+  const state = (r: ReturnType<typeof run>['branch'], key: string) => r.components.find((c) => c.key === key)!.state;
+  const clean = run({ occurrences }).branch;
+  assert.deepEqual([state(clean, 'issue_resolution'), clean.evidenceCoverage.formulaWeight], ['not_applicable', 1]);
+  assert.equal(state(run({ occurrences, issues: [issue(1)] }).branch, 'issue_resolution'), 'too_few');
+  assert.equal(state(run({ occurrences: DAYS.map((d) => task(d, done(d, 'pending'))) }).branch, 'approved_quality'), 'awaiting');
+  const noDuty = run({ occurrences, duty: linked({ branchDays: [] }) }).branch;
+  assert.deepEqual([state(noDuty, 'on_time_execution'), noDuty.counts.dutyUnknown, noDuty.counts.notApplicable], ['missing', 31, 0]);
+  const shut = run({ occurrences, duty: linked({ branchDays: DAYS.map((day) => ({ branchId: 'A', day, open: false })) }) }).branch;
+  assert.deepEqual([shut.reasonCode, shut.gaps, shut.counts.notApplicable, shut.counts.dutyUnknown], ['NO_TASKS', [], 31, 0]);
+
+  // On time and evidence quality never touch each other
+  const late = DAYS.map((d) => task(d, { ...done(d), submittedAt: at(d, '14:00') }));
+  const lateRow = run({ occurrences: late }).branch;
+  assert.deepEqual([part(lateRow, 'on_time_execution').score, part(lateRow, 'approved_quality').score, lateRow.evidenceQuality], [0, 100, 100]);
+
+  // 11 of 22 days: half the minimum, but never under the floor
+  assert.deepEqual(minimumFor(DEFAULT_MINIMUMS, 'barista', 11 / 22), { tasks: 5, reviews: 5, violations: 3 });
+  assert.deepEqual([minimumFor(DEFAULT_MINIMUMS, 'barista', 0.05).tasks, minimumFor(DEFAULT_MINIMUMS, 'barista', 2).tasks], [5, 10]);
+  assert.equal(minimumsSchema.safeParse({ ...DEFAULT_MINIMUMS, floor: 0 }).success, false);
+  const own = DAYS.slice(0, 8).map((d) => task(d, { taskOccurrenceId: `own:${d}`, scope: 'employee', responsibleEmployeeId: 'e1', jobGroup: 'barista', ...done(d) }));
+  const worked = (n: number, station: string, minimums = DEFAULT_MINIMUMS) =>
+    piece(run({ occurrences: own, minimums, duty: linked({ employeeDays: DAYS.slice(0, n).map((d) => works('e1', d, { jobGroup: station })) }) }).get('e1'), 'ownTasks');
+  assert.deepEqual([worked(12, 'barista').score, worked(31, 'barista').score], [100, null], '8 tasks are enough for 12 days, not for a full month');
+  const lower = { ...DEFAULT_MINIMUMS, groups: { ...DEFAULT_MINIMUMS.groups, kitchen: { tasks: 8, reviews: 8, violations: 3 } } };
+  assert.deepEqual([worked(31, 'kitchen', lower).score, worked(31, 'barista', lower).score], [100, null], 'the role decides');
 }
 
 async function dataTests() {
@@ -682,7 +725,7 @@ const ids = { employees: { 'h-e1': 'e1', 'h-m1': 'm1', 'h-m2': 'm2' }, branches:
     Object.fromEntries(['required', 'done', 'reviewed', 'awaitingReview', 'late'].map((k) => [k, branchRow.quality[k as 'late']])),
     { required: 31, done: 15, reviewed: 15, awaitingReview: 0, late: 0 }
   );
-  assert.equal(branchRow.quality.evidenceCoverage, 80, 'no issues: a fifth of the formula has no evidence');
+  assert.equal(branchRow.quality.evidenceCoverage, 100, 'no violations is not missing data');
   assert.deepEqual(branchRow.leaders.map((l) => l.employeeId), ['m1', 'm2']);
   assert.deepEqual(branchRow.periods.map((p) => p.quality.score), [100, 0]);
   assert.doesNotMatch(JSON.stringify(feed), /salary|contact|phone|note/i);
@@ -800,6 +843,9 @@ async function outageTest() {
     kpiV2EmployeeSetting: none,
     kpiV2EmployeeAssignment: none,
     kpiV2Responsibility: none,
+    kpiV2QuestionStation: none,
+    kpiV2IssueStation: none,
+    qcAppConfig: { findUnique: async () => null },
     kpiV2Result: {
       findMany: async ({ select }: { select: object }) =>
         'contentHash' in select ? [] : [{ resultId: 'branch:A:2027-01' }, { resultId: 'company:company:2027-01' }],

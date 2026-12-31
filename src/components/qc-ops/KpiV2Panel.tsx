@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLanguage } from '@/contexts/LanguageContext';
+import { RuleSettings } from '@/components/qc-ops/KpiV2Rules';
 import { EmployeeSettings } from '@/components/qc-ops/KpiV2Settings';
 import type { KpiGap, KpiReasonCode, KpiScope } from '@/lib/kpi-v2-engine';
 import type { StoredKpiV2 } from '@/lib/kpi-v2-data';
@@ -54,6 +55,8 @@ const AR = {
     FEW_REVIEWED: 'عدد الفحوصات المراجَعة أقل من الحد الأدنى',
     AWAITING_REVIEW: 'فحوصات بانتظار مراجعة الجودة، ولا تخفض العلامة',
     STATION_UNKNOWN: 'محطة الموظف غير محددة',
+    NO_TASKS_ASSIGNED: 'لم تُسند له مهام شخصية هذا الشهر',
+    NO_STATION_TASKS: 'لا توجد مهام على محطته خلال شفتاته',
     NO_RESPONSIBILITY_PERIOD: 'لا توجد فترة مسؤولية مسجّلة للمدير في الـHR',
     KPI_UNDECIDED: 'نوع الدوام غير محدد في الـHR، فلا نعرف إذا كان يخضع للتقييم',
     SOURCE_UNAVAILABLE: 'تعذّر الاتصال بالـHR',
@@ -74,8 +77,21 @@ const AR = {
     distribution: 'مهام لها مسؤول محدد',
   },
   evidence: 'من',
-  noEvidence: 'لا بيانات، وزنه موزّع على الباقي',
-  few: 'بيانات قليلة، لم يُحتسب',
+  notCounted: {
+    not_applicable: 'لا ينطبق هذا الشهر، ووزنه موزّع على الباقي',
+    awaiting: 'بانتظار مراجعة أو مهلة لم تنتهِ، ولا يخفض العلامة',
+    missing: 'بيانات ناقصة من الـHR',
+    too_few: 'أقل من الحد الأدنى، لم يُحتسب',
+  },
+  minimum: 'الحد الأدنى',
+  violationsTitle: 'المخالفات',
+  violations: {
+    fixed_in_time: 'عولجت ضمن المهلة',
+    fixed_late: 'عولجت متأخرة',
+    overdue: 'مفتوحة وانتهت مهلتها',
+    within_deadline: 'مفتوحة ضمن المهلة، لا تُحتسب',
+  },
+  calibration: 'من 1 إلى 14/1/2027 مرحلة مراقبة ومعايرة، ولا يُبنى عليها أي إجراء.',
   counts: {
     required: 'المطلوبة',
     completed: 'المنجزة',
@@ -84,7 +100,8 @@ const AR = {
     rejected: 'المرفوضة',
     pendingQc: 'المعلّقة',
     notDueYet: 'لم يحن وقتها',
-    excluded: 'خارج الحساب',
+    notApplicable: 'لا تنطبق',
+    dutyUnknown: 'دوام ناقص',
   },
   tasks: 'عرض المهام',
   hideTasks: 'إخفاء المهام',
@@ -172,6 +189,8 @@ const EN: typeof AR = {
     FEW_REVIEWED: 'Fewer reviewed checks than the minimum',
     AWAITING_REVIEW: 'Checks awaiting QC review. They do not lower the score',
     STATION_UNKNOWN: 'The station is not set',
+    NO_TASKS_ASSIGNED: 'No personal tasks were assigned this month',
+    NO_STATION_TASKS: 'No tasks at their station during their shifts',
     NO_RESPONSIBILITY_PERIOD: 'HR has no responsibility period for this manager',
     KPI_UNDECIDED: 'HR has not said if they are full time, so it is not known if they are rated',
     SOURCE_UNAVAILABLE: 'HR could not be reached',
@@ -192,8 +211,21 @@ const EN: typeof AR = {
     distribution: 'Tasks with a named owner',
   },
   evidence: 'of',
-  noEvidence: 'No data, weight shared by the rest',
-  few: 'Too little data, not counted',
+  notCounted: {
+    not_applicable: 'Does not apply this month, weight shared by the rest',
+    awaiting: 'Waiting for a review or a time limit. Does not lower the score',
+    missing: 'Data missing from HR',
+    too_few: 'Below the minimum, not counted',
+  },
+  minimum: 'minimum',
+  violationsTitle: 'Violations',
+  violations: {
+    fixed_in_time: 'Fixed in time',
+    fixed_late: 'Fixed late',
+    overdue: 'Open past the time limit',
+    within_deadline: 'Open within the time limit, not counted',
+  },
+  calibration: '1 to 14 January 2027 is for observation and calibration. No action is based on it.',
   counts: {
     required: 'Required',
     completed: 'Done',
@@ -202,7 +234,8 @@ const EN: typeof AR = {
     rejected: 'Rejected',
     pendingQc: 'Pending',
     notDueYet: 'Not due yet',
-    excluded: 'Left out',
+    notApplicable: 'Not applicable',
+    dutyUnknown: 'No duty data',
   },
   tasks: 'Show tasks',
   hideTasks: 'Hide tasks',
@@ -394,6 +427,7 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
             </p>
             <MonthStep label={t.nextMonth} onClick={() => setPeriod(shiftMonth(period, 1))} direction="forward" />
           </div>
+          {period === START ? <p className="text-sm font-medium text-app-primary">{t.calibration}</p> : null}
           {period < START ? <p className="text-sm font-medium text-app-muted">{t.archive}</p> : null}
           {failed ? <p className="text-sm text-red-600">{t.error}</p> : null}
           {!data && !failed ? <p className="text-sm text-app-muted">{t.loading}</p> : null}
@@ -434,6 +468,7 @@ export function KpiV2Panel({ legacy }: { legacy: ReactNode }) {
               ? cards(rows)
               : null}
           {data?.admin ? <EmployeeSettings /> : null}
+          {data?.admin ? <RuleSettings /> : null}
         </>
       )}
     </div>
@@ -589,14 +624,27 @@ function ResultCard({ row, name, startOpen, canList }: { row: Row; name: string;
             <Components list={row.components} t={t} weights />
           ) : null}
           {hasTasks ? (
-            <dl className="grid grid-cols-4 gap-2 text-center">
+            <dl className="grid grid-cols-3 gap-2 text-center">
               {(Object.keys(t.counts) as (keyof typeof t.counts)[]).map((k) => (
                 <div key={k} className="rounded-xl bg-gray-50 px-1 py-2 dark:bg-ios-dark-fill">
-                  <dd className="text-base font-bold tabular-nums text-app-primary">{row.counts[k]}</dd>
+                  <dd className="text-base font-bold tabular-nums text-app-primary">{row.counts[k] ?? 0}</dd>
                   <dt className="text-xs text-app-muted">{t.counts[k]}</dt>
                 </div>
               ))}
             </dl>
+          ) : null}
+          {!isPerson && row.violations && Object.values(row.violations).some(Boolean) ? (
+            <div>
+              <p className="font-semibold text-app-primary">{t.violationsTitle}</p>
+              <ul className="text-app-muted">
+                {(Object.keys(t.violations) as (keyof typeof t.violations)[]).map((k) => (
+                  <li key={k} className="flex justify-between gap-3">
+                    <span>{t.violations[k]}</span>
+                    <span className="tabular-nums">{row.violations[k]}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
           {row.sharedTasksPerformed?.completed ? (
             <p>
@@ -648,7 +696,12 @@ function Components({ list, t, weights }: { list: Row['components']; t: typeof A
           <span>
             {t.components[c.key]}
             {weights ? ` (${c.weight}%)` : ''}
-            {!c.counted ? <span className="block text-xs">{c.evidenceCount ? t.few : t.noEvidence}</span> : null}
+            {!c.counted ? (
+              <span className="block text-xs">
+                {t.notCounted[c.state as keyof typeof t.notCounted]}
+                {c.state === 'too_few' ? ` (${t.minimum} ${c.minimumEvidence})` : ''}
+              </span>
+            ) : null}
           </span>
           <span className="shrink-0 tabular-nums">
             {c.score == null ? '—' : c.score.toFixed(0)}{' '}

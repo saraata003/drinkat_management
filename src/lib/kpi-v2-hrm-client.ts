@@ -1,12 +1,14 @@
 import type { PrismaClient } from '@prisma/client';
 import {
   emptyDuty,
+  STATIONS,
   type BranchDay,
   type DutyDay,
   type DutyPerson,
   type DutyDayStatus,
   type DutySnapshot,
   type ResponsibilityPeriod,
+  type StationKey,
 } from '@/lib/kpi-v2-duty';
 
 /** Read-only client for the HRM duty API: GET /api/integrations/qc/duty?from&to with X-API-Key. */
@@ -56,19 +58,23 @@ type HrmDutyResponse = {
   responsibilities: { branchId: string; employeeId: string; from: string | null; to: string | null }[];
 };
 
-export type HrmIdMap = { employees: Record<string, string>; branches: Record<string, string> };
+/** `stations` links the HRM's station ids, or its job title keys, to the station ids here. */
+export type HrmIdMap = { employees: Record<string, string>; branches: Record<string, string>; stations?: Record<string, string> };
 
 /** Jordan has stayed on UTC+3 all year since 2022. */
 const ammanInstant = (day: string, hm: string, addDays = 0) =>
   new Date(new Date(`${day}T${hm}:00+03:00`).getTime() + addDays * 86_400_000);
 
-/** The station the HRM names, else what the job title says. */
-export function stationOf(station: string | null | undefined, jobTitle: string | null | undefined): string | undefined {
-  if (station === 'barista' || station === 'kitchen') return station;
-  if (station) return undefined;
-  if (/barista|باريستا/i.test(jobTitle ?? '')) return 'barista';
-  if (/kitchen|cook|chef|grill|مطبخ|طباخ|شيف|شواء/i.test(jobTitle ?? '')) return 'kitchen';
-  return undefined;
+/** By id only, never by reading names or titles. An id that is not linked leaves the station unknown. */
+export function stationIdOf(
+  links: Record<string, string> | undefined,
+  station: string | null | undefined,
+  jobTitleKey?: string | null
+): StationKey | undefined {
+  const raw = station || jobTitleKey;
+  if (!raw) return undefined;
+  const id = links?.[raw] ?? raw;
+  return STATIONS.find((s) => s === id);
 }
 
 /**
@@ -85,6 +91,7 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
       employeeId,
       employmentType: e.employmentType === 'full_time' || e.employmentType === 'part_time' ? e.employmentType : null,
       active: typeof e.active === 'boolean' ? e.active : null,
+      ...(e.jobTitle ? { jobTitle: e.jobTitle } : {}),
     });
     for (const d of e.days) {
       // Nobody the HRM has stopped is given work, even with an old shift still published.
@@ -102,7 +109,7 @@ export function toDutySnapshot(body: HrmDutyResponse, ids: HrmIdMap): DutySnapsh
         day: d.date,
         status,
         branchId,
-        jobGroup: stationOf(d.station ?? e.station, e.jobTitleKey ?? e.jobTitle),
+        jobGroup: stationIdOf(ids.stations, d.station ?? e.station, e.jobTitleKey),
         shiftStartAt: ammanInstant(d.date, d.shiftStart),
         shiftEndAt: ammanInstant(d.date, d.shiftEnd, endsNextDay ? 1 : 0),
         shiftId: d.shiftOccurrenceId ?? d.shiftId ?? undefined,
@@ -203,6 +210,7 @@ export async function loadHrmIdMap(prisma: PrismaClient): Promise<HrmIdMap> {
   return {
     employees: { ...own(employees), ...saved.employees },
     branches: { ...own(branches), ...saved.branches },
+    stations: saved.stations ?? {},
   };
 }
 
@@ -224,6 +232,7 @@ export type HrmSync = {
     onDutyDays: number;
     withEmploymentType: number;
     withStation: number;
+    withJobTitle?: number;
     withShiftId: number;
   } | null;
 };
@@ -264,7 +273,8 @@ export async function loadDutySnapshot(
             linkedBranches: body.branches.filter((b) => ids!.branches[b.branchId]).length,
             onDutyDays: worked.length,
             withEmploymentType: body.employees.filter((e) => e.employmentType).length,
-            withStation: body.employees.filter((e) => stationOf(e.station, e.jobTitleKey ?? e.jobTitle)).length,
+            withStation: body.employees.filter((e) => stationIdOf(ids!.stations, e.station, e.jobTitleKey)).length,
+            withJobTitle: body.employees.filter((e) => e.jobTitle || e.jobTitleKey).length,
             withShiftId: worked.filter((d) => d.shiftOccurrenceId ?? d.shiftId).length,
           },
     } satisfies HrmSync);
