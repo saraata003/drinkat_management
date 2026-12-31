@@ -9,3 +9,12 @@ CRON_SECRET=
 # AI_VISION_MODEL=gpt-4o
 # AI_TEXT_MODEL=gpt-4o-mini
 # AI_TRANSCRIBE_MODEL=whisper-1
+
+# External HR system: GET /api/integrations/hr/kpi (32+ random characters, see docs/HR_KPI_API.md)
+# HR_KPI_API_KEY=
+
+# KPI v2 (draft). Needs migration 0030. Leave unset on production until approved, see docs/KPI_V2.md
+# KPI_V2_ENABLED=1
+# HRM duty feed for KPI v2 (shifts, leave, closures). Key 32+ characters, the HRM's QC_READ_API_KEY value.
+# HRM_DUTY_API_URL=https://hrm.example
+# HRM_DUTY_API_KEY=

@@ -83,7 +83,7 @@ export async function retireRetiredPhotoTypes(prisma: PrismaClient): Promise<{ t
  */
 export async function ensureOfficialPhotoProgram(
   prisma: PrismaClient,
-  opts: { enableStaff?: boolean } = {}
+  opts: { enableStaff?: boolean; keepManualOff?: boolean } = {}
 ): Promise<{ types: number; schedules: number; enabled: number; assigned: number }> {
   const enableStaff = opts.enableStaff === true;
   await retireRetiredPhotoTypes(prisma);
@@ -197,7 +197,7 @@ export async function ensureOfficialPhotoProgram(
   }
 
   const assigned = await assignMissingApprovedTypesToPhotoStaff(prisma);
-  const enabled = enableStaff ? (await enableFullTimePhotoOps(prisma)).enabled : 0;
+  const enabled = enableStaff ? (await enableFullTimePhotoOps(prisma, undefined, opts.keepManualOff)).enabled : 0;
   return { types: types.length, schedules: existing.length + toCreate.length, enabled, assigned };
 }
 
@@ -229,13 +229,18 @@ async function cancelOffSaturdayWeeklyPhotoTasks(
 
 export async function enableFullTimePhotoOps(
   prisma: PrismaClient,
-  limit = FULL_TIME_PHOTO_ENABLE_BATCH
+  limit = FULL_TIME_PHOTO_ENABLE_BATCH,
+  /** Leave people alone whom somebody switched off by hand. */
+  keepManualOff = false
 ): Promise<{ enabled: number }> {
   const candidates = await prisma.employee.findMany({
     where: {
       status: { not: 'terminated' },
       employmentType: { not: 'part_time' },
-      OR: [{ photoCheckSetting: null }, { photoCheckSetting: { required: false } }],
+      OR: [
+        { photoCheckSetting: null },
+        { photoCheckSetting: { required: false, ...(keepManualOff ? { updatedById: null } : {}) } },
+      ],
     },
     select: { id: true, role: true, status: true, employmentType: true },
     take: Math.max(limit * 4, 24),
@@ -243,6 +248,8 @@ export async function enableFullTimePhotoOps(
   let enabled = 0;
   for (const emp of candidates) {
     if (enabled >= limit) break;
+    // A manager answers for the branch, not for taking its photos.
+    if (keepManualOff && emp.role !== 'staff') continue;
     if (!employeeEligibleForDefaultPhotoOps(emp)) continue;
     await prisma.photoCheckEmployeeSetting.upsert({
       where: { employeeId: emp.id },

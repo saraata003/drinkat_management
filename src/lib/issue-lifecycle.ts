@@ -6,6 +6,7 @@ import {
   type FormFieldDef,
 } from '@/lib/formTemplate';
 import type { IssueStatus } from '@/lib/qc-domains';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-enabled';
 
 const TRANSITIONS: Record<string, readonly string[]> = {
   open: ['acknowledged', 'in_progress'],
@@ -35,6 +36,17 @@ export function sourceAnswerId(submissionId: string, questionKey: string): strin
   return `${submissionId}:${questionKey}`;
 }
 
+/** Station id of each question of the form that was sent. */
+async function questionStations(prisma: PrismaClient, submissionId: string): Promise<Map<string, string>> {
+  const form = await prisma.managementFormSubmission.findUnique({ where: { id: submissionId }, select: { templateId: true } });
+  if (!form) return new Map();
+  const rows = await prisma.kpiV2QuestionStation.findMany({
+    where: { templateId: form.templateId },
+    select: { questionKey: true, stationId: true },
+  });
+  return new Map(rows.map((r) => [r.questionKey, r.stationId]));
+}
+
 export async function createIssuesFromFailedAnswers(
   prisma: PrismaClient,
   opts: {
@@ -47,6 +59,7 @@ export async function createIssuesFromFailedAnswers(
   }
 ): Promise<{ created: number; issueIds: string[]; assigneeEmployeeId: string | null }> {
   let created = 0;
+  const stations = isKpiV2Enabled() ? await questionStations(prisma, opts.submissionId) : new Map<string, string>();
   const issueIds: string[] = [];
   for (const field of opts.fields) {
     if (!isFieldVisible(field, opts.answers)) continue;
@@ -73,6 +86,8 @@ export async function createIssuesFromFailedAnswers(
         },
       },
     });
+    const stationId = stations.get(field.key);
+    if (stationId) await prisma.kpiV2IssueStation.create({ data: { issueId: row.id, stationId, createdAt: row.createdAt } });
     created += 1;
     issueIds.push(row.id);
   }

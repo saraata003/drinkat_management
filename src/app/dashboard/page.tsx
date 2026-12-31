@@ -5,6 +5,7 @@ import { normalizeUserRole } from '@/lib/formVisibility';
 import { prisma } from '@/lib/prisma';
 import { isQcReviewerUser } from '@/lib/qc-reviewer';
 import { computeAndStoreEmployeeKpi, resolveKpiPeriod } from '@/lib/kpi-compute';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-data';
 import { DashboardHomeContent } from '@/components/dashboard/DashboardHomeContent';
 import { staffLandsOnPhotoChecks } from '@/lib/dashboard-nav-config';
 
@@ -19,6 +20,7 @@ export default async function DashboardHome() {
   let qcHome = role === 'qc';
   let photoSubmissionsOn = false;
   let kpiScore: number | null = null;
+  let showKpi = true;
   if (userId) {
     try {
       const row = await prisma.user.findUnique({
@@ -48,12 +50,17 @@ export default async function DashboardHome() {
       }
       if (row?.employee?.id) {
         try {
-          const { periodKey } = resolveKpiPeriod('day');
-          const explanation = await computeAndStoreEmployeeKpi(prisma, row.employee.id, periodKey);
-          kpiScore =
-            explanation.individualScorePublished === false
-              ? explanation.displayTotal ?? null
-              : explanation.total;
+          if (isKpiV2Enabled()) {
+            // Final scores are in the HR system
+            showKpi = false;
+          } else {
+            const { periodKey } = resolveKpiPeriod('day');
+            const explanation = await computeAndStoreEmployeeKpi(prisma, row.employee.id, periodKey);
+            kpiScore =
+              explanation.individualScorePublished === false
+                ? explanation.displayTotal ?? null
+                : explanation.total;
+          }
         } catch {
           // Home still loads if KPI scoring blips.
         }
@@ -76,6 +83,7 @@ export default async function DashboardHome() {
       qcHome={qcHome}
       photoSubmissionsOn={photoSubmissionsOn}
       kpiScore={kpiScore}
+      showKpi={showKpi}
     />
   );
 }

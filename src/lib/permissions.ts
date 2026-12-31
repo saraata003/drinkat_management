@@ -235,7 +235,8 @@ export type RouteAccess =
   | 'ownerOrManager'
   | 'manager'
   | 'qcReview' // owner | qc | manager | computed QC reviewer scope
-  | 'cronSecret'; // requires the cron shared secret header
+  | 'cronSecret' // requires the cron shared secret header
+  | 'integrationKey'; // external system; requires its own API key header
 
 /**
  * One entry per API route.ts file (path relative to src/app/api, without the
@@ -287,6 +288,9 @@ export const API_ROUTE_POLICIES: Record<string, RouteAccess> = {
   'health-db': 'owner',
   'hr/export': 'owner',
   'health/ready': 'public',
+  'integrations/hr/kpi': 'integrationKey', // GET only; HR_KPI_API_KEY header
+  'integrations/hr/kpi/v2': 'integrationKey',
+  'integrations/hr/kpi/v2/tasks': 'integrationKey',
   'leave': 'session', // GET scoped per role; POST staff-level
   'leave/[id]': 'ownerOrManager',
   'manager-reports/[id]/detail': 'session', // owner or authoring manager inside handler
@@ -327,6 +331,12 @@ export const API_ROUTE_POLICIES: Record<string, RouteAccess> = {
   'issues/[id]': 'session',
   'escalation-rules': 'owner',
   'kpi/me': 'session',
+  'kpi/v2/employees': 'session', // owner or HR reviewer
+  'kpi/v2/minimums': 'session', // owner or HR reviewer
+  'kpi/v2/question-stations': 'session', // owner or HR reviewer
+  'kpi/v2/responsibilities': 'session', // owner, HR reviewer, or the branch manager
+  'kpi/v2/evidence': 'session', // same view as kpi/v2
+  'kpi/v2': 'session', // own result, own branch or organization per role
   'kpi/branch': 'session',
   'kpi/weights': 'owner',
   'kpi/hr-reviews': 'session',

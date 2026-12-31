@@ -62,6 +62,7 @@ const AUTH_PRIMITIVES = [
   'requireHrKpiReviewer',
   'requireHrStaffAdmin',
   'requireKpiRosterViewer',
+  'requireKpiV2Access',
   'requirePhotoOpsAdmin',
   'requirePhotoQcReviewer',
   'requirePhotoArchiveViewer',
@@ -72,6 +73,7 @@ const AUTH_PRIMITIVES = [
   'qcChatForbiddenResponse',
   'hrOperationsFrozenResponse',
   'CRON_SECRET',
+  'requireHrIntegrationKey',
 ];
 
 const PUBLIC_WITHOUT_SESSION = new Set([

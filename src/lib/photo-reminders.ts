@@ -1,4 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
+import { isKpiV2Enabled } from '@/lib/kpi-v2-enabled';
+import { withoutOthersTasks } from '@/lib/kpi-v2-responsibility';
 import { isPhotoCheckSchedulerEnabled } from '@/lib/photo-generate';
 import { notifyUsers } from '@/lib/user-notify';
 import { BRANCH_PHOTO_CLAIMED } from '@/lib/photo-branch-claim';
@@ -71,7 +73,7 @@ function photoReminderCopy(
 export async function sendPhotoCheckRemindersIfDue(prisma: PrismaClient, now = new Date()) {
   if (!isPhotoCheckSchedulerEnabled()) return { sent: 0, skipped: 0 };
 
-  const tasks = await prisma.photoCheckTask.findMany({
+  const open = await prisma.photoCheckTask.findMany({
     where: {
       status: { in: ['scheduled', 'due', 'in_progress', 'overdue'] },
       windowStartAt: { lte: now },
@@ -93,6 +95,7 @@ export async function sendPhotoCheckRemindersIfDue(prisma: PrismaClient, now = n
     take: PHOTO_REMINDER_OPEN_TAKE,
   });
 
+  const tasks = isKpiV2Enabled() ? await withoutOthersTasks(prisma, open) : open;
   const empIds = [...new Set(tasks.map((t) => t.assigneeEmployeeId))];
   const [onRows, typeRows] = empIds.length
     ? await Promise.all([
